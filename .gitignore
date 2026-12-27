@@ -1,0 +1,9 @@
+# Local test outputs & temporary parsed reports
+parsed*/
+*_parsed/
+human_polish_cards.md
+*.zip
+*.docx
+*.pdf
+.DS_Store
+Thumbs.db
