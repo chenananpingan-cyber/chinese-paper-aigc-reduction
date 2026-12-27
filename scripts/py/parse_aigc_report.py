@@ -1,7 +1,12 @@
 #!/usr/bin/env python3
 """
 Cross-platform (macOS/Linux/Windows) zero-dependency parser for PaperYY,
-VIP (维普 r729), and CNKI (知网) AIGC detection reports (.zip / dir / .html / .txt).
+VIP (维普 r729), and CNKI (知网) AIGC detection reports (.zip / dir / .html / .txt) — v2.2.0.
+- Safe ZIP extraction with Zip-Slip path traversal guard
+- Robust JSONDecoder.raw_decode extraction for PaperYY HTML
+- VIP r729 summary + span metadata + intervention distribution
+- CNKI overall risk score + bigram log-odds support
+- Cross-round diffing with exact prefix + Chinese 4-gram overlap (>= 0.25) fuzzy tracking
 Standard library only.
 """
 import argparse
@@ -16,6 +21,20 @@ import zipfile
 
 
 CJK_RE = re.compile(r"[\u4e00-\u9fff]")
+
+
+def safe_extract_zip(zip_path, dest_dir):
+    dest_real = os.path.realpath(dest_dir)
+    os.makedirs(dest_real, exist_ok=True)
+    with zipfile.ZipFile(zip_path, "r") as zf:
+        for info in zf.infolist():
+            norm_name = info.filename.replace("\\", "/")
+            if norm_name.startswith("/") or ".." in norm_name.split("/"):
+                raise ValueError(f"Unsafe ZIP entry path detected (Zip-Slip): {info.filename}")
+            target_path = os.path.realpath(os.path.join(dest_real, norm_name))
+            if target_path != dest_real and not target_path.startswith(dest_real + os.sep):
+                raise ValueError(f"Unsafe ZIP entry escapes target directory: {info.filename}")
+        zf.extractall(dest_real)
 
 
 def write_bigram_log_odds(high_texts, low_texts, top_n):
@@ -60,50 +79,56 @@ def write_bigram_log_odds(high_texts, low_texts, top_n):
         print(f"  {bg}  Low={lc:<4} High={hc:<4} Ratio={ratio:.2f}")
 
 
+def cjk_4grams(cjk_str):
+    if len(cjk_str) < 4:
+        return set()
+    return {cjk_str[i : i + 4] for i in range(len(cjk_str) - 3)}
+
+
+def is_similar_chunk(cjk_a, grams_a, cjk_b, grams_b):
+    if len(cjk_a) >= 8 and len(cjk_b) >= 8 and cjk_a[:16] == cjk_b[:16]:
+        return True
+    if grams_a and grams_b:
+        denom = min(len(grams_a), len(grams_b))
+        if denom >= 8 and (len(grams_a & grams_b) / denom) >= 0.25:
+            return True
+    return False
+
+
 def run_cross_round_diff(cur_parts_path, prev_parts_path, out_dir):
     if not prev_parts_path or not os.path.isfile(prev_parts_path):
         return
 
-    def sig_of(t):
-        cjk = "".join(CJK_RE.findall(t))
-        return cjk[:16]
-
-    prev_sigs = set()
-    prev_cjk_list = []
+    prev_items = []
     with open(prev_parts_path, "r", encoding="utf-8", errors="replace") as f:
         for line in f:
             m = re.match(r"^P\d+\s+\[high\s*\]\s+len=\s*\d+\s+\|\s+(.*)$", line.strip())
             if m:
-                txt = m.group(1).strip()
-                cjk = "".join(CJK_RE.findall(txt))
+                cjk = "".join(CJK_RE.findall(m.group(1).strip()))
                 if len(cjk) >= 8:
-                    prev_sigs.add(cjk[:16])
-                    prev_cjk_list.append(cjk)
+                    prev_items.append((cjk, cjk_4grams(cjk)))
 
     stubborn, new_high = [], []
-    cur_sigs = set()
+    matched_prev_indices = set()
     with open(cur_parts_path, "r", encoding="utf-8", errors="replace") as f:
         for raw_line in f:
             line = raw_line.strip()
             m = re.match(r"^(P\d+)\s+\[high\s*\]\s+len=\s*(\d+)\s+\|\s+(.*)$", line)
             if not m:
                 continue
-            txt = m.group(3).strip()
-            cjk = "".join(CJK_RE.findall(txt))
-            sig = sig_of(txt)
-            if len(sig) >= 8:
-                cur_sigs.add(sig)
-            is_persist = len(sig) >= 8 and sig in prev_sigs
-            if not is_persist and len(cjk) >= 24:
-                mid = cjk[len(cjk) // 3 : len(cjk) // 3 + 12]
-                if any(mid in pc for pc in prev_cjk_list):
+            cjk = "".join(CJK_RE.findall(m.group(3).strip()))
+            grams = cjk_4grams(cjk)
+            is_persist = False
+            for pi, (pcjk, pgrams) in enumerate(prev_items):
+                if is_similar_chunk(cjk, grams, pcjk, pgrams):
                     is_persist = True
+                    matched_prev_indices.add(pi)
             if is_persist:
                 stubborn.append("[STUBBORN] " + line)
             else:
                 new_high.append("[NEW_HIGH] " + line)
 
-    fixed_cnt = sum(1 for ps in prev_sigs if ps not in cur_sigs)
+    fixed_cnt = len(prev_items) - len(matched_prev_indices)
     stub_out = os.path.join(out_dir, "stubborn_parts.txt")
     with open(stub_out, "w", encoding="utf-8") as f:
         f.write("\n".join(stubborn + new_high))
@@ -115,7 +140,7 @@ def main():
     for _s in (sys.stdout, sys.stderr):
         if hasattr(_s, "reconfigure"):
             _s.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="Parse PaperYY, VIP r729, or CNKI AIGC reports.")
+    ap = argparse.ArgumentParser(description="Parse PaperYY, VIP r729, or CNKI AIGC reports (v2.2.0).")
     ap.add_argument("--report", required=True, help="Path to .zip, extracted directory, .html, or .txt")
     ap.add_argument("--out-dir", default="", help="Output directory")
     ap.add_argument("--engine", choices=["auto", "paperyy", "vip", "cnki"], default="auto")
@@ -139,8 +164,11 @@ def main():
         work_dir = os.path.join(out_dir, "_extracted")
         if os.path.exists(work_dir):
             shutil.rmtree(work_dir)
-        with zipfile.ZipFile(report_abs, "r") as zf:
-            zf.extractall(work_dir)
+        try:
+            safe_extract_zip(report_abs, work_dir)
+        except ValueError as exc:
+            print(f"ERROR: {exc}", file=sys.stderr)
+            sys.exit(1)
 
     cand_files = []
     if os.path.isfile(work_dir):
@@ -175,15 +203,19 @@ def main():
 
     if detected == "paperyy":
         idx = raw_content.find('{"title":')
-        end = raw_content.find("</script>", idx)
-        if idx < 0 or end <= idx:
+        if idx < 0:
             print("ERROR: Failed to locate JSON payload inside PaperYY HTML.", file=sys.stderr)
             sys.exit(1)
-        json_str = raw_content[idx:end].strip().rstrip(";")
+        try:
+            obj, end_idx = json.JSONDecoder().raw_decode(raw_content, idx)
+        except json.JSONDecodeError as exc:
+            print(f"ERROR: Failed to decode PaperYY JSON payload: {exc}", file=sys.stderr)
+            sys.exit(1)
+        json_str = raw_content[idx:end_idx]
         json_out = os.path.join(out_dir, "report.json")
         with open(json_out, "w", encoding="utf-8") as f:
             f.write(json_str)
-        obj = json.loads(json_str)
+
         est = round(float(obj.get("high", 0)) + 0.25 * float(obj.get("medium", 0)), 2)
         wc = float(obj.get("wordCount", 0) or 0)
         print("=== PAPERYY SUMMARY ===")
@@ -233,6 +265,19 @@ def main():
         vip_score = (m_score.group(1) + "%") if m_score else "Unknown"
         print(f"VIP_RISK_SCORE: {vip_score}")
 
+        plain_vip = re.sub(r"<script[^>]*>[\s\S]*?</script>", "", raw_content)
+        plain_vip = re.sub(r"<style[^>]*>[\s\S]*?</style>", "", plain_vip)
+        plain_vip = html.unescape(re.sub(r"<[^>]+>", "\n", plain_vip))
+        seen_s, summary_lines = set(), []
+        for ln in (x.strip() for x in plain_vip.splitlines()):
+            if ln and ln not in seen_s and re.search(r"(?:系统共形成|风险较高的章节|整体判定为|中度风险|轻度风险|高风险)", ln):
+                seen_s.add(ln)
+                summary_lines.append(ln)
+                if len(summary_lines) >= 8:
+                    break
+        for sl in summary_lines:
+            print("  " + sl)
+
         span_meta = {}
         m_spans = re.search(r"var\s+R729_SPANS\s*=\s*(\{[\s\S]*?\})\s*;", raw_content)
         if m_spans:
@@ -275,6 +320,9 @@ def main():
             elif lvl == "low":
                 low_texts.append(txt)
 
+        vip_summary_out = os.path.join(out_dir, "vip_summary.txt")
+        with open(vip_summary_out, "w", encoding="utf-8") as f:
+            f.write("\n".join([f"VIP_RISK_SCORE: {vip_score}"] + summary_lines) + "\n")
         with open(parts_out, "w", encoding="utf-8") as f:
             f.write("\n".join(out_lines) + "\n")
         print(f"VIP_SPANS: Total={idx} | HIGH={counts['high']} | MED={counts['medium']} | LOW={counts['low']}")
@@ -288,14 +336,19 @@ def main():
                 print(f"  {k:<20} : {v} spans")
         write_bigram_log_odds(high_texts, low_texts, args.top_bigrams)
         run_cross_round_diff(parts_out, args.prev_parts, out_dir)
-        print(f"\nOUTPUT_FILES: parts={parts_out}")
+        print(f"\nOUTPUT_FILES: parts={parts_out} | summary={vip_summary_out}")
 
     elif detected == "cnki":
         print("=== CNKI (知网) SUMMARY ===")
         plain = re.sub(r"<script[^>]*>[\s\S]*?</script>", "", raw_content)
         plain = re.sub(r"<style[^>]*>[\s\S]*?</style>", "", plain)
         plain = html.unescape(re.sub(r"<[^>]+>", "\n", plain))
-        out_lines = []
+
+        m_cnki = re.search(r"(?:疑似AI生成全文比例|AIGC检测结果|AI生成内容占比|疑似AIGC全文占比)[^0-9]{0,12}([\d.]+%)", plain)
+        cnki_score = m_cnki.group(1) if m_cnki else "Unknown"
+        print(f"CNKI_RISK_SCORE: {cnki_score}")
+
+        out_lines, high_texts, low_texts = [], [], []
         counts = collections.Counter()
         cur_lvl, idx = "low", 0
         for ln in (x.strip() for x in plain.splitlines()):
@@ -315,9 +368,14 @@ def main():
                 idx += 1
                 out_lines.append(f"P{idx:03d} [{cur_lvl:<10}] len={len(ln):4d} | {ln}")
                 counts[cur_lvl] += 1
+                if cur_lvl == "high":
+                    high_texts.append(ln)
+                elif cur_lvl == "low":
+                    low_texts.append(ln)
         with open(parts_out, "w", encoding="utf-8") as f:
             f.write("\n".join(out_lines) + "\n")
         print(f"CNKI_SEGMENTS: Total={idx} | HIGH={counts['high']} | MED={counts['medium']} | LOW={counts['low']}")
+        write_bigram_log_odds(high_texts, low_texts, args.top_bigrams)
         run_cross_round_diff(parts_out, args.prev_parts, out_dir)
         print(f"OUTPUT_FILES: parts={parts_out}")
 

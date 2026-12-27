@@ -1,12 +1,12 @@
-﻿<#
+<#
 .SYNOPSIS
-    Parse PaperYY, VIP (维普 r729), or CNKI (知网) AIGC report (.zip / folder / .html / .txt) with cross-round diffing.
+    Parse PaperYY, VIP (维普 r729), or CNKI (知网) AIGC report (.zip / folder / .html / .txt) with cross-round diffing (v2.2.0).
 .DESCRIPTION
-    Auto-detects PaperYY, VIP r729, or CNKI report format, extracts overall risk score,
-    exports chunk-level parts.txt ([high]/[medium]/[low]/[unchecked]), prints section
-    HIGH distribution heatmap, computes Chinese bigram log-odds between HIGH and LOW
-    chunks, and optionally compares against a previous round's parts.txt (-PrevPartsPath)
-    to tag STUBBORN_PERSISTENT, NEW_HIGH, and FIXED_GREEN fragments.
+    Auto-detects PaperYY, VIP r729, or CNKI report format, guards against Zip-Slip path traversal,
+    uses balanced-brace JSON extraction for PaperYY, extracts overall risk scores & chunk-level
+    parts.txt, prints section HIGH distribution heatmaps and Chinese bigram log-odds, and compares
+    against a previous round's parts.txt (-PrevPartsPath) using exact prefix + 4-gram fuzzy overlap
+    (>= 0.25) to tag STUBBORN_PERSISTENT, NEW_HIGH, and FIXED_OR_CHANGED fragments.
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\parse_aigc_report.ps1 `
       -ReportPath ".\report_r2.zip" -OutDir ".\parsed_r2" -PrevPartsPath ".\parsed_r1\parts.txt"
@@ -27,11 +27,70 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 
 if (-not (Test-Path -LiteralPath $ReportPath)) {
     Write-Error "ReportPath not found: $ReportPath"
     exit 1
+}
+
+function Expand-ZipSafe {
+    param([string]$ZipPath, [string]$DestDir)
+    New-Item -ItemType Directory -Path $DestDir -Force | Out-Null
+    $destFull = [System.IO.Path]::GetFullPath($DestDir)
+    if (-not $destFull.EndsWith([System.IO.Path]::DirectorySeparatorChar)) {
+        $destFull = $destFull + [System.IO.Path]::DirectorySeparatorChar
+    }
+    $zp = [System.IO.Compression.ZipFile]::OpenRead($ZipPath)
+    try {
+        foreach ($ent in $zp.Entries) {
+            $norm = $ent.FullName.Replace('\', '/')
+            if ($norm.StartsWith('/') -or ($norm -split '/' | Where-Object { $_ -eq '..' }).Count -gt 0) {
+                throw "Unsafe ZIP entry path detected (Zip-Slip): $($ent.FullName)"
+            }
+            $target = [System.IO.Path]::GetFullPath((Join-Path $DestDir $norm))
+            if (-not $target.StartsWith($destFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "Unsafe ZIP entry escapes target directory: $($ent.FullName)"
+            }
+            if ($norm.EndsWith('/')) {
+                New-Item -ItemType Directory -Path $target -Force | Out-Null
+            } else {
+                $pDir = Split-Path -Parent $target
+                if (-not [string]::IsNullOrWhiteSpace($pDir) -and (-not (Test-Path -LiteralPath $pDir))) {
+                    New-Item -ItemType Directory -Path $pDir -Force | Out-Null
+                }
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($ent, $target, $true)
+            }
+        }
+    } finally {
+        $zp.Dispose()
+    }
+}
+
+function Extract-BalancedJsonObject {
+    param([string]$Source, [int]$StartIdx)
+    $depth = 0
+    $inStr = $false
+    $esc = $false
+    for ($i = $StartIdx; $i -lt $Source.Length; $i++) {
+        $ch = $Source[$i]
+        if ($inStr) {
+            if ($esc) { $esc = $false }
+            elseif ($ch -eq '\') { $esc = $true }
+            elseif ($ch -eq '"') { $inStr = $false }
+        } else {
+            if ($ch -eq '"') { $inStr = $true }
+            elseif ($ch -eq '{') { $depth++ }
+            elseif ($ch -eq '}') {
+                $depth--
+                if ($depth -eq 0) {
+                    return $Source.Substring($StartIdx, $i - $StartIdx + 1)
+                }
+            }
+        }
+    }
+    return $null
 }
 
 $resolvedInput = (Resolve-Path -LiteralPath $ReportPath).Path
@@ -48,10 +107,14 @@ $workDir = $resolvedInput
 if ((Test-Path -LiteralPath $resolvedInput -PathType Leaf) -and $resolvedInput.ToLower().EndsWith(".zip")) {
     $workDir = Join-Path $OutDir "_extracted"
     if (Test-Path -LiteralPath $workDir) { Remove-Item -Recurse -Force -LiteralPath $workDir }
-    [System.IO.Compression.ZipFile]::ExtractToDirectory($resolvedInput, $workDir)
+    try {
+        Expand-ZipSafe -ZipPath $resolvedInput -DestDir $workDir
+    } catch {
+        Write-Error $_.Exception.Message
+        exit 1
+    }
 }
 
-# Locate candidate HTML or TXT report files
 $candFiles = @()
 if (Test-Path -LiteralPath $workDir -PathType Leaf) {
     $candFiles = @(Get-Item -LiteralPath $workDir)
@@ -130,47 +193,58 @@ function Write-BigramLogOdds {
     $loRows | Sort-Object Ratio -Descending | Select-Object -First $TopN | Format-Table -AutoSize
 }
 
+function Get-Cjk4Grams {
+    param([string]$cjk)
+    $hs = New-Object System.Collections.Generic.HashSet[string]
+    if ($cjk.Length -ge 4) {
+        for ($i = 0; $i -le ($cjk.Length - 4); $i++) { [void]$hs.Add($cjk.Substring($i, 4)) }
+    }
+    return ,$hs
+}
+
+function Test-ChunkSimilar {
+    param([string]$cjkA, $gA, [string]$cjkB, $gB)
+    if ($cjkA.Length -ge 8 -and $cjkB.Length -ge 8) {
+        $pA = if ($cjkA.Length -ge 16) { $cjkA.Substring(0, 16) } else { $cjkA }
+        $pB = if ($cjkB.Length -ge 16) { $cjkB.Substring(0, 16) } else { $cjkB }
+        if ($pA -eq $pB) { return $true }
+    }
+    $denom = [Math]::Min($gA.Count, $gB.Count)
+    if ($denom -ge 8) {
+        $overlap = 0
+        foreach ($g in $gA) { if ($gB.Contains($g)) { $overlap++ } }
+        if (($overlap / [double]$denom) -ge 0.25) { return $true }
+    }
+    return $false
+}
+
 function Run-CrossRoundDiff {
     param([string]$CurrentPartsPath, [string]$PreviousPartsPath, [string]$OutputDir)
     if ([string]::IsNullOrWhiteSpace($PreviousPartsPath) -or (-not (Test-Path -LiteralPath $PreviousPartsPath))) { return }
 
-    function Get-Sig([string]$t) {
-        $cjk = ([regex]::Matches($t, '[\u4e00-\u9fff]') | ForEach-Object { $_.Value }) -join ''
-        if ($cjk.Length -ge 16) { return $cjk.Substring(0, 16) }
-        return $cjk
-    }
-
-    $prevHighSigs = New-Object System.Collections.Generic.HashSet[string]
-    $prevHighList = New-Object System.Collections.Generic.List[string]
+    $prevItems = New-Object System.Collections.Generic.List[object]
     foreach ($l in (Get-Content -LiteralPath $PreviousPartsPath -Encoding UTF8)) {
         if ($l -match '^P\d+\s+\[high\s*\]\s+len=\s*\d+\s+\|\s+(.*)$') {
-            $txt = $Matches[1].Trim()
-            $sig = Get-Sig $txt
-            if ($sig.Length -ge 8) { [void]$prevHighSigs.Add($sig); $prevHighList.Add($txt) }
+            $cjk = ([regex]::Matches($Matches[1].Trim(), '[\u4e00-\u9fff]') | ForEach-Object { $_.Value }) -join ''
+            if ($cjk.Length -ge 8) {
+                $prevItems.Add([PSCustomObject]@{ Cjk = $cjk; Grams = (Get-Cjk4Grams $cjk) })
+            }
         }
     }
 
     $stubborn = New-Object System.Collections.Generic.List[string]
     $newHigh  = New-Object System.Collections.Generic.List[string]
-    $curHighSigs = New-Object System.Collections.Generic.HashSet[string]
+    $matchedPrev = New-Object System.Collections.Generic.HashSet[int]
 
     foreach ($l in (Get-Content -LiteralPath $CurrentPartsPath -Encoding UTF8)) {
         if ($l -match '^(P\d+)\s+\[high\s*\]\s+len=\s*(\d+)\s+\|\s+(.*)$') {
-            $txt = $Matches[3].Trim()
-            $sig = Get-Sig $txt
-            if ($sig.Length -ge 8) { [void]$curHighSigs.Add($sig) }
+            $cjk = ([regex]::Matches($Matches[3].Trim(), '[\u4e00-\u9fff]') | ForEach-Object { $_.Value }) -join ''
+            $grams = Get-Cjk4Grams $cjk
             $isPersist = $false
-            if ($sig.Length -ge 8 -and $prevHighSigs.Contains($sig)) {
-                $isPersist = $true
-            } else {
-                # Secondary check: share any 12-char CJK window with previous HIGH chunks
-                $cjk = ([regex]::Matches($txt, '[\u4e00-\u9fff]') | ForEach-Object { $_.Value }) -join ''
-                if ($cjk.Length -ge 24) {
-                    $mid = $cjk.Substring([Math]::Floor($cjk.Length / 3), 12)
-                    foreach ($pt in $prevHighList) {
-                        $pc = ([regex]::Matches($pt, '[\u4e00-\u9fff]') | ForEach-Object { $_.Value }) -join ''
-                        if ($pc.Contains($mid)) { $isPersist = $true; break }
-                    }
+            for ($pi = 0; $pi -lt $prevItems.Count; $pi++) {
+                if (Test-ChunkSimilar $cjk $grams $prevItems[$pi].Cjk $prevItems[$pi].Grams) {
+                    $isPersist = $true
+                    [void]$matchedPrev.Add($pi)
                 }
             }
             if ($isPersist) { $stubborn.Add("[STUBBORN] " + $l) }
@@ -178,11 +252,7 @@ function Run-CrossRoundDiff {
         }
     }
 
-    $fixedCnt = 0
-    foreach ($ps in $prevHighSigs) {
-        if (-not $curHighSigs.Contains($ps)) { $fixedCnt++ }
-    }
-
+    $fixedCnt = $prevItems.Count - $matchedPrev.Count
     $stubOut = Join-Path $OutputDir "stubborn_parts.txt"
     [System.IO.File]::WriteAllText($stubOut, (($stubborn + $newHigh) -join "`r`n"), $utf8NoBom)
     Write-Output "`n=== CROSS-ROUND DIFF (vs Previous Report) ==="
@@ -193,13 +263,13 @@ $partsOut = Join-Path $OutDir "parts.txt"
 
 if ($detectedEngine -eq "paperyy") {
     $idx = $rawContent.IndexOf('{"title":')
-    $end = $rawContent.IndexOf('</script>', $idx)
-    if ($idx -lt 0 -or $end -le $idx) { Write-Error "Failed to locate JSON block inside PaperYY HTML."; exit 1 }
-    $jsonStr = $rawContent.Substring($idx, $end - $idx).Trim().TrimEnd(';')
+    if ($idx -lt 0) { Write-Error "Failed to locate JSON block inside PaperYY HTML."; exit 1 }
+    $jsonStr = Extract-BalancedJsonObject -Source $rawContent -StartIdx $idx
+    if ([string]::IsNullOrWhiteSpace($jsonStr)) { Write-Error "Failed to extract balanced JSON object inside PaperYY HTML."; exit 1 }
     $jsonOut = Join-Path $OutDir "report.json"
     [System.IO.File]::WriteAllText($jsonOut, $jsonStr, $utf8NoBom)
 
-    $obj = $jsonStr | ConvertFrom-Json
+    $obj = ConvertFrom-Json -InputObject $jsonStr
     $estScore = [Math]::Round([double]$obj.high + 0.25 * [double]$obj.medium, 2)
     Write-Output "=== PAPERYY SUMMARY ==="
     Write-Output ("Score={0}% (FormulaEst={1}%) | High={2}% | Medium={3}% | Low={4}% | Unchecked={5}% | WordCount={6}" -f $obj.score, $estScore, $obj.high, $obj.medium, $obj.low, $obj.unchecked, $obj.wordCount)
@@ -257,7 +327,7 @@ elseif ($detectedEngine -eq "vip") {
     $plain = [regex]::Replace($plain, '<style[^>]*>.*?</style>', '', 'Singleline')
     $plain = [regex]::Replace($plain, '<[^>]+>', "`n")
     $plain = [regex]::Replace($plain, '\s*\r?\n\s*', "`n")
-    $summaryLines = @($plain -split "`n" | Where-Object { $_ -match '(系统共形成|风险较高的章节|整体判定为|中度风险|轻度风险|高风险)' } | Select-Object -Unique | Select-Object -First 8)
+    $summaryLines = @($plain -split "`n" | Where-Object { $_ -match '(?:系统共形成|风险较高的章节|整体判定为|中度风险|轻度风险|高风险)' } | Select-Object -Unique | Select-Object -First 8)
     Write-Output ("VIP_RISK_SCORE: {0}" -f $vipScore)
     $summaryLines | ForEach-Object { Write-Output ("  " + $_) }
 
@@ -267,7 +337,7 @@ elseif ($detectedEngine -eq "vip") {
         $spanJson = $mSpans.Groups[1].Value
         [System.IO.File]::WriteAllText((Join-Path $OutDir "vip_spans.json"), $spanJson, $utf8NoBom)
         try {
-            $parsedObj = $spanJson | ConvertFrom-Json
+            $parsedObj = ConvertFrom-Json -InputObject $spanJson
             foreach ($prop in $parsedObj.PSObject.Properties) { $spanMeta[$prop.Name] = $prop.Value }
         } catch { Write-Warning "Failed to parse R729_SPANS JSON directly." }
     }
@@ -332,9 +402,15 @@ elseif ($detectedEngine -eq "cnki") {
     $plain = [regex]::Replace($plain, '<style[^>]*>.*?</style>', '', 'Singleline')
     $plain = [regex]::Replace($plain, '<[^>]+>', "`n")
     $plain = [System.Net.WebUtility]::HtmlDecode($plain)
-    $lines = @($plain -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
 
+    $mCnki = [regex]::Match($plain, '(?:疑似AI生成全文比例|AIGC检测结果|AI生成内容占比|疑似AIGC全文占比)[^0-9]{0,12}([\d.]+%)')
+    $cnkiScore = if ($mCnki.Success) { $mCnki.Groups[1].Value } else { "Unknown" }
+    Write-Output ("CNKI_RISK_SCORE: {0}" -f $cnkiScore)
+
+    $lines = @($plain -split '\r?\n' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne "" })
     $sb = New-Object System.Text.StringBuilder
+    $highTexts = New-Object System.Collections.Generic.List[string]
+    $lowTexts  = New-Object System.Collections.Generic.List[string]
     $curLvl = "low"
     $cHigh = 0; $cMed = 0; $cLow = 0; $idx = 0
     foreach ($ln in $lines) {
@@ -346,11 +422,16 @@ elseif ($detectedEngine -eq "cnki") {
         if ($ln.Length -ge 40 -and ([regex]::Matches($ln, '[\u4e00-\u9fff]')).Count -ge 20) {
             $idx++
             [void]$sb.AppendLine(("P{0:D3} [{1,-10}] len={2,4} | {3}" -f $idx, $curLvl, $ln.Length, $ln))
-            switch ($curLvl) { "high" { $cHigh++ } "medium" { $cMed++ } default { $cLow++ } }
+            switch ($curLvl) {
+                "high"   { $cHigh++; $highTexts.Add($ln) }
+                "medium" { $cMed++ }
+                default  { $cLow++; $lowTexts.Add($ln) }
+            }
         }
     }
     [System.IO.File]::WriteAllText($partsOut, $sb.ToString(), $utf8NoBom)
     Write-Output ("CNKI_SEGMENTS: Total={0} | HIGH={1} | MED={2} | LOW={3}" -f $idx, $cHigh, $cMed, $cLow)
+    Write-BigramLogOdds -HighTexts $highTexts.ToArray() -LowTexts $lowTexts.ToArray() -TopN $TopBigrams
     Run-CrossRoundDiff -CurrentPartsPath $partsOut -PreviousPartsPath $PrevPartsPath -OutputDir $OutDir
     Write-Output ("OUTPUT_FILES: parts={0}" -f $partsOut)
 }

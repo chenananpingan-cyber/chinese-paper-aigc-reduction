@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cross-platform automated test suite for chinese-paper-aigc-reduction (v2.1.0).
+Cross-platform automated test suite for chinese-paper-aigc-reduction (v2.2.0).
 Standard library only. Runs on Linux, macOS, and Windows CI.
 """
 import json
@@ -22,25 +22,64 @@ def run_py(script_name, args):
     return subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace")
 
 
-def make_synthetic_docx(path, include_subscript=True):
-    sub_run = (
-        '<w:r><w:t>含CO</w:t></w:r>'
-        '<w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r>'
-        '<w:r><w:t>工业烟气</w:t></w:r>'
-        if include_subscript
-        else '<w:r><w:t>含气体烟气</w:t></w:r>'
+def make_rich_docx(path, table_val="91.4", eq_text="q_e=(C_0-C_e)V/m", with_comments=False, with_track_changes=False):
+    del_xml = (
+        '<w:del w:id="1" w:author="Reviewer"><w:r><w:delText>严重阻滞了微孔扩散</w:delText></w:r></w:del>'
+        if with_track_changes
+        else ""
     )
     doc_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
         '<w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
-        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math">'
+        'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">'
         "<w:body>"
-        '<w:p><w:r><w:rPr><w:color w:val="000000"/></w:rPr><w:t>市政污泥在</w:t></w:r>'
+        # Paragraph 1: cross-run plain + subscript CO2 + Word field citation [1] + deleted track change + instrText
+        '<w:p>'
+        '<w:r><w:rPr><w:color w:val="000000"/></w:rPr><w:t>市政污泥在</w:t></w:r>'
         '<w:r><w:t>350</w:t></w:r><w:r><w:t> ℃条件下热解，</w:t></w:r>'
-        f"{sub_run}"
-        "<w:r><w:t>去除率达到91.4%。</w:t></w:r></w:p>"
-        "<w:p><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></w:p>"
+        '<w:r><w:t>含CO</w:t></w:r>'
+        '<w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r>'
+        '<w:r><w:t>工业烟气的去除率达到91.4%</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="begin"/></w:r>'
+        '<w:r><w:instrText> ADDIN EN.CITE 987654 </w:instrText></w:r>'
+        '<w:r><w:fldChar w:fldCharType="separate"/></w:r>'
+        '<w:r><w:t>[1]</w:t></w:r>'
+        '<w:r><w:fldChar w:fldCharType="end"/></w:r>'
+        f"{del_xml}"
+        '<w:r><w:t>，并且能够明显改善孔隙结构。</w:t></w:r>'
+        "</w:p>"
+        # Paragraph 2: hyperlink + nested textbox (must NOT be swallowed by outer paragraph)
+        '<w:p>'
+        '<w:r><w:t>详细信息见</w:t></w:r>'
+        '<w:hyperlink r:id="rId1"><w:r><w:t>官方标准链接</w:t></w:r></w:hyperlink>'
+        '<w:r><w:t>所示要求。</w:t></w:r>'
+        '<w:r><w:drawing><w:txbxContent><w:p><w:r><w:t>文本框内部独立注释</w:t></w:r></w:p></w:txbxContent></w:drawing></w:r>'
+        "</w:p>"
+        # Paragraphs 3 & 4: duplicate phrase to test multi-paragraph ambiguity warning
+        '<w:p><w:r><w:t>第一处实验工况按照常规流程稳定运行。</w:t></w:r></w:p>'
+        '<w:p><w:r><w:t>第二处实验工况按照常规流程稳定运行。</w:t></w:r></w:p>'
+        # Native OMML equation
+        f'<w:p><m:oMath><m:r><m:t>{eq_text}</m:t></m:r></m:oMath></w:p>'
+        # Native three-line table with harmless transparent fill="auto" (MUST NOT false-positive shading!)
+        '<w:tbl>'
+        '<w:tr>'
+        '<w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr><w:p><w:r><w:t>样品</w:t></w:r></w:p></w:tc>'
+        '<w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="FFFFFF"/></w:tcPr><w:p><w:r><w:t>去除率(%)</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '<w:tr>'
+        '<w:tc><w:p><w:r><w:t>改性生物炭</w:t></w:r></w:p></w:tc>'
+        f'<w:tc><w:p><w:r><w:t>{table_val}</w:t></w:r></w:p></w:tc>'
+        '</w:tr>'
+        '</w:tbl>'
         "</w:body></w:document>"
+    )
+    # Unused styles.xml with blue Heading1 MUST NOT trigger NonBlackHits
+    styles_xml = (
+        '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+        '<w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+        '<w:style w:type="paragraph" w:styleId="Heading1"><w:rPr><w:color w:val="2F5496"/></w:rPr></w:style>'
+        "</w:styles>"
     )
     core_xml = (
         '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
@@ -50,7 +89,15 @@ def make_synthetic_docx(path, include_subscript=True):
     )
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as zf:
         zf.writestr("word/document.xml", doc_xml.encode("utf-8"))
+        zf.writestr("word/styles.xml", styles_xml.encode("utf-8"))
         zf.writestr("docProps/core.xml", core_xml.encode("utf-8"))
+        if with_comments:
+            comments_xml = (
+                '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>'
+                '<w:comments xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main">'
+                '<w:comment w:id="0"><w:p><w:r><w:t>待删批注</w:t></w:r></w:p></w:comment></w:comments>'
+            )
+            zf.writestr("word/comments.xml", comments_xml.encode("utf-8"))
 
 
 class SkillTestSuite(unittest.TestCase):
@@ -60,15 +107,16 @@ class SkillTestSuite(unittest.TestCase):
         with open(skill_md, "r", encoding="utf-8") as f:
             txt = f.read()
         self.assertTrue(txt.startswith("---\nname: chinese-paper-aigc-reduction\n"))
+        self.assertIn("v2.2.0", txt)
         for m in re.finditer(r"\]\(\./([^)#]+)\)", txt):
             target = os.path.join(ROOT, m.group(1).replace("/", os.sep))
             self.assertTrue(os.path.isfile(target), f"Broken relative link in SKILL.md: {m.group(1)}")
 
-    def test_02_audit_detects_ai_tells_and_passes_clean_rewrite(self):
+    def test_02_audit_detects_ai_tells_hotspots_and_passes_clean_rewrite(self):
         before = os.path.join(EXAMPLES, "sample_ai_before.md")
         after = os.path.join(EXAMPLES, "sample_human_after.md")
 
-        r_before = run_py("audit_style_and_fidelity.py", ["--target", before, "--check-citations"])
+        r_before = run_py("audit_style_and_fidelity.py", ["--target", before, "--check-citations", "--top-risks", "3"])
         self.assertEqual(r_before.returncode, 0, r_before.stderr)
         self.assertIn("[WARN] LlmVerbs", r_before.stdout)
         self.assertIn("[WARN] VipR729", r_before.stdout)
@@ -76,27 +124,30 @@ class SkillTestSuite(unittest.TestCase):
         self.assertIn("[WARN] MetaNarration", r_before.stdout)
         self.assertIn("[WARN] CoinedLabels", r_before.stdout)
         self.assertIn("[WARN] InlineBold", r_before.stdout)
+        self.assertIn("LOCAL HIGH-RISK PARAGRAPH HOTSPOTS", r_before.stdout)
 
-        r_after = run_py(
-            "audit_style_and_fidelity.py",
-            ["--target", after, "--baseline", before, "--check-citations"],
-        )
-        self.assertEqual(r_after.returncode, 0, r_after.stderr)
-        self.assertIn("[PASS] LlmVerbs      : 0", r_after.stdout)
-        self.assertIn("[PASS] VipR729       : 0", r_after.stdout)
-        self.assertIn("[PASS] LeadInColon   : 0", r_after.stdout)
-        self.assertIn("[PASS] MetaNarration : 0", r_after.stdout)
-        self.assertIn("[PASS] CoinedLabels  : 0", r_after.stdout)
-        self.assertIn("[PASS] PanguSpaces   : 0", r_after.stdout)
-        self.assertIn("[PASS] InlineBold    : 0", r_after.stdout)
-        self.assertIn("[PASS] ZeroCheatChar : 0", r_after.stdout)
-        self.assertIn("UniqueCited=3 | RefListEntries=3 | OrderViolations=0", r_after.stdout)
-        self.assertIn("[PASS] Numbers OnlyInBaseline : 0", r_after.stdout)
-        self.assertIn("[PASS] Numbers OnlyInTarget   : 0", r_after.stdout)
-        self.assertIn("[PASS] OMML Equations         : Base=1, Target=1, Diffs=0", r_after.stdout)
-        self.assertIn("[PASS] Table Bodies           : Base=1, Target=1, Diffs=0", r_after.stdout)
-        self.assertIn("[PASS] References Identical   : True", r_after.stdout)
-        self.assertIn("[PASS] Qualifier Conservation", r_after.stdout)
+        with tempfile.TemporaryDirectory() as td:
+            json_out = os.path.join(td, "audit.json")
+            r_after = run_py(
+                "audit_style_and_fidelity.py",
+                ["--target", after, "--baseline", before, "--check-citations", "--strict", "--json-out", json_out],
+            )
+            self.assertEqual(r_after.returncode, 0, r_after.stdout + r_after.stderr)
+            self.assertIn("[PASS] LlmVerbs      : 0", r_after.stdout)
+            self.assertIn("[PASS] ParallelStart : 0", r_after.stdout)
+            self.assertIn("[PASS] EnAbstractAi  : 0", r_after.stdout)
+            self.assertIn("[PASS] ZeroCheatChar : 0", r_after.stdout)
+            self.assertIn("UniqueCited=3 | RefListEntries=3 | OrderViolations=0", r_after.stdout)
+            self.assertIn("[PASS] Numbers OnlyInBaseline : 0", r_after.stdout)
+            self.assertIn("[PASS] Numbers OnlyInTarget   : 0", r_after.stdout)
+            self.assertIn("[PASS] OMML Equations         : Base=1, Target=1, Diffs=0", r_after.stdout)
+            self.assertIn("[PASS] Table Bodies           : Base=1, Target=1, Diffs=0", r_after.stdout)
+            self.assertIn("[PASS] References Identical   : True", r_after.stdout)
+            self.assertIn("[PASS] Qualifier Conservation", r_after.stdout)
+            with open(json_out, "r", encoding="utf-8") as jf:
+                data = json.load(jf)
+            self.assertEqual(data["version"], "2.2.0")
+            self.assertEqual(data["style"]["llm_verbs"], 0)
 
     def test_03_anti_cheat_guard_blocks_zerowidth_and_cyrillic(self):
         with tempfile.TemporaryDirectory() as td:
@@ -107,10 +158,58 @@ class SkillTestSuite(unittest.TestCase):
             self.assertEqual(res.returncode, 3)
             self.assertIn("[FAIL] ZeroCheatChar : 2", res.stdout)
 
-    def test_04_parse_paperyy_vip_cnki_and_cross_round_diff(self):
+    def test_04_audit_docx_xml_dom_and_native_docx_regression(self):
         with tempfile.TemporaryDirectory() as td:
-            # PaperYY Round 1 & Round 2 synthetic HTML
-            pyy_r1_data = {
+            d_base = os.path.join(td, "base.docx")
+            d_same = os.path.join(td, "same.docx")
+            d_diff = os.path.join(td, "diff.docx")
+            make_rich_docx(d_base, table_val="91.4", eq_text="q_e=(C_0-C_e)V/m", with_comments=True, with_track_changes=True)
+            make_rich_docx(d_same, table_val="91.4", eq_text="q_e=(C_0-C_e)V/m", with_comments=False, with_track_changes=False)
+            make_rich_docx(d_diff, table_val="88.0", eq_text="q_e=C_0-C_e", with_comments=False, with_track_changes=False)
+
+            # 1) Verify XML DOM skips delText ("阻滞"), instrText ("987654"), unused styles.xml blue, and fill="auto"
+            ra = run_py("audit_style_and_fidelity.py", ["--target", d_base])
+            self.assertEqual(ra.returncode, 0, ra.stdout + ra.stderr)
+            self.assertIn("[PASS] LlmVerbs      : 0", ra.stdout)
+            self.assertIn("[PASS] Pure Black (#000000)   : NonBlackHits=0", ra.stdout)
+            self.assertIn("[PASS] Zero Table Shading     : CellShadings=0", ra.stdout)
+            self.assertIn("[WARN] Zero Review Comments   : Comments=1", ra.stdout)
+            self.assertIn("[WARN] Zero Track Changes     : InsDelNodes=1", ra.stdout)
+            self.assertIn("Native OMML Equations : 1", ra.stdout)
+
+            # 2) Clean .docx-to-.docx regression passes with --strict
+            rb = run_py("audit_style_and_fidelity.py", ["--target", d_same, "--baseline", d_base, "--strict"])
+            self.assertEqual(rb.returncode, 0, rb.stdout + rb.stderr)
+            self.assertIn("[PASS] OMML Equations         : Base=1, Target=1, Diffs=0", rb.stdout)
+            self.assertIn("[PASS] Table Bodies           : Base=1, Target=1, Diffs=0", rb.stdout)
+            self.assertIn("[PASS] Numbers OnlyInBaseline : 0", rb.stdout)
+
+            # 3) Modified table & equation inside .docx MUST fail under --strict (exit 4)
+            rc = run_py("audit_style_and_fidelity.py", ["--target", d_diff, "--baseline", d_base, "--strict"])
+            self.assertEqual(rc.returncode, 4)
+            self.assertIn("[FAIL] OMML Equations         : Base=1, Target=1, Diffs=1", rc.stdout)
+            self.assertIn("[FAIL] Table Bodies           : Base=1, Target=1, Diffs=1", rc.stdout)
+
+    def test_05_parallel_start_and_english_abstract_detection(self):
+        with tempfile.TemporaryDirectory() as td:
+            md_path = os.path.join(td, "patterns.md")
+            with open(md_path, "w", encoding="utf-8") as f:
+                f.write(
+                    "情景S1为传统填埋工艺参数设定方案，主要评估基准能耗与直接排放水平。"
+                    "情景S2为机械分选结合好氧堆肥路线，重点分析电能消耗与减排效果。"
+                    "情景S3为厌氧发酵产沼气联产工艺，综合核算能源回收后的净排放变化。\n\n"
+                    "## Abstract\n"
+                    "This study delves into the pivotal role of biochar modification, thereby achieving "
+                    "seamless adsorption improvements and underscores its holistic potential in wastewater treatment.\n"
+                )
+            res = run_py("audit_style_and_fidelity.py", ["--target", md_path])
+            self.assertEqual(res.returncode, 0, res.stderr)
+            self.assertIn("[WARN] ParallelStart : 1", res.stdout)
+            self.assertIn("[WARN] EnAbstractAi", res.stdout)
+
+    def test_06_parse_paperyy_trailing_js_vip_cnki_and_fuzzy_diff(self):
+        with tempfile.TemporaryDirectory() as td:
+            pyy_r1 = {
                 "title": "demo",
                 "score": "25.0",
                 "high": "24.0",
@@ -120,12 +219,13 @@ class SkillTestSuite(unittest.TestCase):
                 "wordCount": 500,
                 "paragraphs": [
                     {"parts": [{"level": "unchecked", "text": "1 研究方法"}]},
-                    {"parts": [{"level": "high", "text": "这是一段连续两轮都会持续标红的顽固测试段落，包含实测参数350 ℃和去除率91.4%[1]。"}]},
-                    {"parts": [{"level": "high", "text": "这是第一轮标红但第二轮已经被成功修复变绿的普通测试段落内容，数据为12.6 mg/g[2]。"}]},
+                    {"parts": [{"level": "high", "text": "市政污泥在350 ℃条件下经过常规热解处理后，表面无机灰分覆盖微孔并使重金属去除率维持在91.4%[1]。"}]},
+                    {"parts": [{"level": "high", "text": "这是第一轮标红但第二轮已经被彻底改写变绿的实验对比段落，最大吸附量为12.6 mg/g[2]。"}]},
                     {"parts": [{"level": "low", "text": "按照国家标准与实测结果，由于酸洗活化产生更多微孔，吸附容量显著提高并达到设计目标。"}]},
                 ],
             }
-            pyy_r2_data = {
+            # Round 2: partially rewritten paragraph 2 (prefix changed, still >25% 4-gram overlap -> must still be STUBBORN!)
+            pyy_r2 = {
                 "title": "demo",
                 "score": "15.0",
                 "high": "15.0",
@@ -135,39 +235,27 @@ class SkillTestSuite(unittest.TestCase):
                 "wordCount": 500,
                 "paragraphs": [
                     {"parts": [{"level": "unchecked", "text": "1 研究方法"}]},
-                    {"parts": [{"level": "high", "text": "这是一段连续两轮都会持续标红的顽固测试段落，包含实测参数350 ℃和去除率91.4%[1]。"}]},
+                    {"parts": [{"level": "high", "text": "实验中发现在350 ℃条件下经过常规热解处理后，表面无机灰分覆盖微孔并使重金属去除率维持在91.4%[1]。"}]},
                     {"parts": [{"level": "low", "text": "第二轮中该段落已经顺利转为低风险绿色，数据12.6 mg/g保持不变[2]。"}]},
-                    {"parts": [{"level": "high", "text": "这是第二轮新冒出来的一段高风险中文学术测试文本，用于验证跨轮新增识别功能[3]。"}]},
+                    {"parts": [{"level": "high", "text": "这是一段全新补充进来的独立讨论内容，与此前版本文字结构完全不同，用于验证新增高危识别[3]。"}]},
                 ],
             }
             p1_html = os.path.join(td, "pyy_r1.html")
             p2_html = os.path.join(td, "pyy_r2.html")
+            # Intentionally append trailing JS call after JSON object before </script>
             with open(p1_html, "w", encoding="utf-8") as f:
-                f.write(f"<script>{json.dumps(pyy_r1_data, ensure_ascii=False)}</script>")
+                f.write(f"<script>var __DATA__ = {json.dumps(pyy_r1, ensure_ascii=False)}; renderReport(__DATA__);</script>")
             with open(p2_html, "w", encoding="utf-8") as f:
-                f.write(f"<script>{json.dumps(pyy_r2_data, ensure_ascii=False)}</script>")
+                f.write(f"<script>var __DATA__ = {json.dumps(pyy_r2, ensure_ascii=False)}; renderReport(__DATA__);</script>")
 
             out1, out2 = os.path.join(td, "out1"), os.path.join(td, "out2")
             r1 = run_py("parse_aigc_report.py", ["--report", p1_html, "--out-dir", out1])
             self.assertEqual(r1.returncode, 0, r1.stderr)
             self.assertIn("ENGINE_DETECTED: PAPERYY", r1.stdout)
 
-            r2 = run_py(
-                "parse_aigc_report.py",
-                ["--report", p2_html, "--out-dir", out2, "--prev-parts", os.path.join(out1, "parts.txt")],
-            )
+            r2 = run_py("parse_aigc_report.py", ["--report", p2_html, "--out-dir", out2, "--prev-parts", os.path.join(out1, "parts.txt")])
             self.assertEqual(r2.returncode, 0, r2.stderr)
-            self.assertIn("STUBBORN_PERSISTENT=1 | NEW_HIGH=1", r2.stdout)
-
-            # Generate handoff cards from stubborn_parts.txt and confirm [STUBBORN] ranks first
-            cards_path = os.path.join(td, "cards.md")
-            rc = run_py("generate_handoff_cards.py", ["--parts", os.path.join(out2, "stubborn_parts.txt"), "--out", cards_path, "--min-len", "20"])
-            self.assertEqual(rc.returncode, 0, rc.stderr)
-            with open(cards_path, "r", encoding="utf-8") as f:
-                cards_txt = f.read()
-            self.assertIn("## Card 01 | 原段编号 `P002` | 优先级 `HIGH / 跨轮顽固 P0`", cards_txt)
-            self.assertIn("`350 ℃`", cards_txt)
-            self.assertIn("`[1]`", cards_txt)
+            self.assertIn("STUBBORN_PERSISTENT=1 | NEW_HIGH=1 | FIXED_OR_CHANGED=1", r2.stdout)
 
             # VIP r729 synthetic HTML
             vip_spans = {
@@ -178,33 +266,94 @@ class SkillTestSuite(unittest.TestCase):
             with open(vip_html, "w", encoding="utf-8") as f:
                 f.write(
                     '<div class="r729-score-center"><b>38.50<span class="r729-score-percent">%</span></b></div>'
+                    "<p>整体判定为中度风险，风险较高的章节为中文摘要。</p>"
                     '<span data-span-id="a1b2c3d4">这是维普高风险解释性生成测试片段，长度超过十个中文字符。</span>'
                     '<span data-span-id="e5f60708">这是维普低风险人工撰写测试片段，长度同样超过十个中文字符。</span>'
                     f"<script>var R729_SPANS={json.dumps(vip_spans, ensure_ascii=False)};</script>"
                 )
-            rv = run_py("parse_aigc_report.py", ["--report", vip_html, "--out-dir", os.path.join(td, "out_vip")])
+            out_vip = os.path.join(td, "out_vip")
+            rv = run_py("parse_aigc_report.py", ["--report", vip_html, "--out-dir", out_vip])
             self.assertEqual(rv.returncode, 0, rv.stderr)
             self.assertIn("VIP_RISK_SCORE: 38.50%", rv.stdout)
-            self.assertIn("HIGH=1 | MED=0 | LOW=1", rv.stdout)
+            self.assertTrue(os.path.isfile(os.path.join(out_vip, "vip_summary.txt")))
 
-            # CNKI synthetic TXT
+            # CNKI synthetic TXT with overall rate
             cnki_txt = os.path.join(td, "cnki.txt")
             with open(cnki_txt, "w", encoding="utf-8") as f:
                 f.write(
-                    "知网AIGC检测报告\nAI特征显著\n"
+                    "知网AIGC检测报告\n疑似AI生成全文比例：26.8%\nAI特征显著\n"
                     "这是一段知网报告中被标记为高度疑似或者特征显著的中文学术测试段落，长度超过四十个字以确保被完整解析入库。\n"
                 )
             rk = run_py("parse_aigc_report.py", ["--report", cnki_txt, "--out-dir", os.path.join(td, "out_cnki")])
             self.assertEqual(rk.returncode, 0, rk.stderr)
-            self.assertIn("ENGINE_DETECTED: CNKI", rk.stdout)
+            self.assertIn("CNKI_RISK_SCORE: 26.8%", rk.stdout)
             self.assertIn("HIGH=1", rk.stdout)
 
-    def test_05_rewrite_docx_safe_and_styled_run_guard(self):
+    def test_07_parse_zip_slip_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            bad_zip = os.path.join(td, "evil.zip")
+            with zipfile.ZipFile(bad_zip, "w") as zf:
+                zf.writestr("../escape.html", "<html>bad</html>")
+            res = run_py("parse_aigc_report.py", ["--report", bad_zip, "--out-dir", os.path.join(td, "out")])
+            self.assertNotEqual(res.returncode, 0)
+            self.assertIn("Zip-Slip", res.stderr)
+
+    def test_08_handoff_cards_round_trip_and_anchor_guard(self):
+        with tempfile.TemporaryDirectory() as td:
+            parts = os.path.join(td, "stubborn_parts.txt")
+            with open(parts, "w", encoding="utf-8") as f:
+                f.write(
+                    "[STUBBORN] P002 [high      ] len=  55 | "
+                    "市政污泥在350 ℃热解后按GB 175—2023校核，重金属去除率达到91.4%，与文献结果一致[1]。\n"
+                )
+            cards_md = os.path.join(td, "cards.md")
+            r_exp = run_py("generate_handoff_cards.py", ["--parts", parts, "--out", cards_md, "--min-len", "20"])
+            self.assertEqual(r_exp.returncode, 0, r_exp.stderr)
+            with open(cards_md, "r", encoding="utf-8") as f:
+                txt = f.read()
+            self.assertIn("`350 ℃`", txt)
+            self.assertIn("`GB 175—2023`", txt)
+            self.assertIn("`[1]`", txt)
+
+            # 1) Author preserves all locked anchors -> --to-json --strict succeeds
+            ok_cards = os.path.join(td, "cards_ok.md")
+            with open(ok_cards, "w", encoding="utf-8") as f:
+                f.write(
+                    txt.replace(
+                        "**你的手改版（在此填写）：**\n\n---",
+                        "**你的手改版（在此填写）：**\n把市政污泥放到350 ℃下热解，再对照GB 175—2023核查，测得重金属去除率为91.4%，与已有文献报道一致[1]。\n\n---",
+                    )
+                )
+            rep_json = os.path.join(td, "reps.json")
+            r_ok = run_py("generate_handoff_cards.py", ["--to-json", ok_cards, "--out", rep_json, "--strict"])
+            self.assertEqual(r_ok.returncode, 0, r_ok.stdout + r_ok.stderr)
+            self.assertIn("Exported=1 | SkippedEmpty=0 | AnchorViolations=0", r_ok.stdout)
+            with open(rep_json, "r", encoding="utf-8") as jf:
+                reps = json.load(jf)
+            self.assertEqual(len(reps), 1)
+            self.assertIn("91.4%", reps[0]["new_text"])
+
+            # 2) Author accidentally drops 91.4% -> --to-json --strict aborts (exit 2)
+            bad_cards = os.path.join(td, "cards_bad.md")
+            with open(bad_cards, "w", encoding="utf-8") as f:
+                f.write(
+                    txt.replace(
+                        "**你的手改版（在此填写）：**\n\n---",
+                        "**你的手改版（在此填写）：**\n把市政污泥放到350 ℃下热解，再对照GB 175—2023核查，去除效果很好[1]。\n\n---",
+                    )
+                )
+            r_bad = run_py("generate_handoff_cards.py", ["--to-json", bad_cards, "--out", os.path.join(td, "bad.json"), "--strict"])
+            self.assertEqual(r_bad.returncode, 2)
+            self.assertIn("ANCHOR_MISSING", r_bad.stderr)
+
+    def test_09_rewrite_docx_safe_guards_dryrun_strict_and_backup(self):
         with tempfile.TemporaryDirectory() as td:
             docx_path = os.path.join(td, "clean_paper.docx")
-            make_synthetic_docx(docx_path, include_subscript=True)
+            make_rich_docx(docx_path)
+            with open(docx_path, "rb") as f:
+                orig_bytes = f.read()
 
-            # 1) Cross-run plain replacement succeeds cleanly
+            # 1) --dry-run succeeds without touching file or creating .bak
             rep_ok = os.path.join(td, "rep_ok.json")
             with open(rep_ok, "w", encoding="utf-8") as f:
                 json.dump(
@@ -212,28 +361,67 @@ class SkillTestSuite(unittest.TestCase):
                     f,
                     ensure_ascii=False,
                 )
+            r_dry = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_ok, "--dry-run"])
+            self.assertEqual(r_dry.returncode, 0, r_dry.stdout + r_dry.stderr)
+            self.assertIn("DOCX_DRY_RUN_OK", r_dry.stdout)
+            self.assertFalse(os.path.exists(docx_path + ".bak"))
+            with open(docx_path, "rb") as f:
+                self.assertEqual(f.read(), orig_bytes)
+
+            # 2) Round 1 real write creates original .bak; Round 2 creates timestamped .bak.* without clobbering .bak
             r1 = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_ok])
             self.assertEqual(r1.returncode, 0, r1.stdout + r1.stderr)
-            self.assertIn("Applied=1/1 | Failed=0 | XMLValid=True | BackslashPaths=0", r1.stdout)
             self.assertTrue(os.path.isfile(docx_path + ".bak"))
+            with open(docx_path + ".bak", "rb") as f:
+                bak_orig = f.read()
+            self.assertEqual(bak_orig, orig_bytes)
 
-            # 2) Crossing subscript run ('2' in CO2) MUST be blocked by default styled-run guard!
-            rep_bad = os.path.join(td, "rep_bad.json")
-            with open(rep_bad, "w", encoding="utf-8") as f:
+            rep_r2 = os.path.join(td, "rep_r2.json")
+            with open(rep_r2, "w", encoding="utf-8") as f:
                 json.dump(
-                    [{"search_key": "市政污泥经", "old_text": "含CO2工业烟气", "new_text": "含CO2工业尾气"}],
+                    [{"search_key": "第一处实验工况", "old_text": "按照常规流程稳定运行", "new_text": "按照标准步骤平稳运行"}],
                     f,
                     ensure_ascii=False,
                 )
-            r2 = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_bad])
-            self.assertEqual(r2.returncode, 2)
-            self.assertIn("SKIPPED_STYLED_RUN", r2.stderr)
+            r2 = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_r2])
+            self.assertEqual(r2.returncode, 0, r2.stdout + r2.stderr)
+            with open(docx_path + ".bak", "rb") as f:
+                self.assertEqual(f.read(), orig_bytes, "Original .bak must never be overwritten!")
+            ts_baks = [fn for fn in os.listdir(td) if fn.startswith("clean_paper.docx.bak.")]
+            self.assertEqual(len(ts_baks), 1)
 
-            # 3) Audit rewritten DOCX hygiene
-            ra = run_py("audit_style_and_fidelity.py", ["--target", docx_path])
-            self.assertEqual(ra.returncode, 0, ra.stderr)
-            self.assertIn("[PASS] Pure Black (#000000)   : NonBlackHits=0", ra.stdout)
-            self.assertIn("Native OMML Equations : 1", ra.stdout)
+            # 3) Subscript, Word field ([1]), and hyperlink crossings MUST all be blocked under --strict
+            for name, old_t, new_t in [
+                ("sub", "含CO2工业烟气", "含CO2工业尾气"),
+                ("fld", "达到91.4%[1]，并且", "达到91.4%[1]，同时"),
+                ("hl", "见官方标准链接所示", "见规范要求所示"),
+            ]:
+                rp = os.path.join(td, f"guard_{name}.json")
+                with open(rp, "w", encoding="utf-8") as f:
+                    json.dump([{"search_key": "", "old_text": old_t, "new_text": new_t}], f, ensure_ascii=False)
+                rg = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rp, "--strict"])
+                self.assertEqual(rg.returncode, 2, f"Guard failed for {name}: {rg.stdout} {rg.stderr}")
+                self.assertIn("SKIPPED_STYLED_RUN", rg.stderr)
+
+            # 4) Verify nested textbox text was NOT swallowed by outer paragraph
+            rep_tbx = os.path.join(td, "tbx.json")
+            with open(rep_tbx, "w", encoding="utf-8") as f:
+                json.dump(
+                    [{"search_key": "详细信息见", "old_text": "所示要求。文本框内部独立注释", "new_text": "bad"}],
+                    f,
+                    ensure_ascii=False,
+                )
+            r_tbx = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_tbx, "--dry-run"])
+            self.assertEqual(r_tbx.returncode, 2)
+            self.assertIn("MISS", r_tbx.stderr)
+
+            # 5) Multi-paragraph ambiguity fails under --strict
+            rep_amb = os.path.join(td, "amb.json")
+            with open(rep_amb, "w", encoding="utf-8") as f:
+                json.dump([{"search_key": "", "old_text": "实验工况", "new_text": "运行工况"}], f, ensure_ascii=False)
+            r_amb = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_amb, "--strict"])
+            self.assertEqual(r_amb.returncode, 2)
+            self.assertIn("WARN_AMBIGUOUS", r_amb.stderr)
 
 
 if __name__ == "__main__":

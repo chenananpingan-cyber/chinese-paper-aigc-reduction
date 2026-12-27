@@ -1,8 +1,8 @@
-# 跨轮交叉定位与平台期人机协同收口模板（v2.0.0）
+# 跨轮交叉定位与平台期人机协同收口模板（v2.2.0）
 
 ## 一、多轮报告交叉定位策略
 
-当你手上有连续两轮（如第 `N-1` 轮与第 `N` 轮）检测报告时，使用 `parse_aigc_report.ps1 -PrevPartsPath <上轮parts.txt>` 自动将红段分成三类并按优先级处理：
+当你手上有连续两轮（如第 `N-1` 轮与第 `N` 轮）检测报告时，使用 `parse_aigc_report.ps1 -PrevPartsPath <上轮parts.txt>`（或 `python3 scripts/py/parse_aigc_report.py --prev-parts <上轮parts.txt>`）基于**精确前缀 + 中文 4-gram 重叠率（≥ 0.25）**自动将红段分成三类并按优先级处理：
 
 | 类别标识 | 含义 | 处理策略 |
 | :--- | :--- | :--- |
@@ -28,5 +28,5 @@
 1. **只改卡片内的几段，绝不动绿段**；
 2. **先看懂意思，再合上原文按自己组会口头讲法转成自然书面语**；
 3. **死守每张卡列出的【锁定数值/标准号】与【锁定引用角标】**，确保一字不漏；
-4. **发回 Agent 原样回填**：Agent 仅核对锚点与错别字/标点/上下标，**严禁顺手再用 AI 润色作者手改过的句子**（否则会重新引入模型概率指纹）；
-5. 运行 `audit_style_and_fidelity.ps1` 完成零损耗 + 限定词守恒校验（以及如为 Word 稿件则用 `rewrite_docx_safe.ps1` 无损写回），再做最后一次复测收口。
+4. **一键校验锚点并导出 `replacements.json`**：运行 `generate_handoff_cards` 的 `--to-json` / `-ToJson` 模式（加 `--strict` / `-Strict` 拦截漏数或漏引文），**严禁顺手再用 AI 润色作者手改过的句子**（否则会重新引入模型概率指纹）；
+5. 如为 Word 稿件，用 `rewrite_docx_safe` 先 `--dry-run` 预演再 `--strict` 无损写回，随后运行 `audit_style_and_fidelity --strict` 完成零损耗 + 限定词守恒 + 批注/修订卫生校验，最后做一次复测收口。

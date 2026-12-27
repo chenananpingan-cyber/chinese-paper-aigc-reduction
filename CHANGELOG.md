@@ -1,5 +1,23 @@
 # Changelog
 
+## [2.2.0] - 2026-12-27
+
+深度修复真实 Word（`.docx`）XML 解析与误报问题，补齐企业级 OOXML 安全保护与手改卡自动回填闭环：
+
+### Fixed
+- **真实 `.docx` XML DOM 洁净解析（`audit_style_and_fidelity.py` / `.ps1`）**：改掉直接剥离 `<[^>]+>` 的旧逻辑，改为通过 XML DOM 仅提取正文段落的 `<w:t>`，彻底排除 `<w:tbl>` 表格体、`<m:oMath>` 公式、修订删除线 `<w:delText>` 及 EndNote/NoteExpress/Zotero/交叉引用域代码 `<w:instrText>` 对正文统计与数字守恒集合的污染。
+- **消除 Word/WPS 纯黑与底纹误报**：将非纯黑与单元格底纹检查精准限定至正文/页眉/页脚/脚注实际渲染 XML（`<w:color>` 非 `000000`/`auto`、`<w:shd>` 非 `auto`/`FFFFFF`），不再受未使用 `styles.xml`/`theme1.xml` 或透明底纹影响；同步修复 PowerShell 版遗漏 `$docxCheat` 触发退出码 `3` 的问题。
+- **嵌套文本框防误吞（`rewrite_docx_safe.py` / `.ps1`）**：仅操作归属当前段落的非嵌套 `<w:t>`，避免外层段落吞并 `<w:txbxContent>` 文本框内容；Python 版补齐完整 `<w:document>` 命名空间扫描并保留原 ZIP 条目压缩属性。
+- **PaperYY 健壮 JSON 提取与 ZIP 解压安全**：改用 `JSONDecoder.raw_decode` / 平衡大括号提取 JSON（兼容 `<script>` 尾部附带 JS 语句），并为 `.zip` 报告解压新增 Zip-Slip 路径穿越拦截。
+
+### Added
+- **`.docx`-to-`.docx` 与标准 Markdown 原生表格/公式回归 + Word 终稿卫生门禁**：直接对比两份 `.docx` 的 `<m:oMath>` 公式与 `<w:tbl>` 表格体（以及标准 Markdown 管道表与 `$$...$$` 公式）；新增**残留审阅批注（`word/comments.xml`）**与**未接受修订（`<w:ins>`/`<w:del>`）**审计；新增 `--strict` / `-Strict`（回归失真返回码 `4`）与 `--json-out` / `-JsonOut` 结构化输出。
+- **无报告本地高危段落热力 + 新指纹规则**：`audit_style_and_fidelity` 新增 `--top-risks N` 段落级 AI 风险排序、**相邻句同构起句（`ParallelStart`）**与**英文摘要高频 AI 词/分词链（`EnAbstractAi`）**检测。
+- **OOXML 域边界/超链接保护与预演/防覆写备份**：`rewrite_docx_safe` 在 `<w:vertAlign>` 之外新增 **Word 引文/交叉引用域（`<w:fldChar>`/`<w:fldSimple>`）与超链接（`<w:hyperlink>`）边界保护**；新增 `--dry-run` / `-DryRun` 预演、`--strict` / `-Strict` 全有或全无原子门禁、多段命中歧义告警及首次 `.bak` 永不覆写保护（后续自动生成带时间戳 `.bak.<YYYYMMDD_HHMMSS>`）。
+- **手改卡一键校验转 JSON 闭环**：`generate_handoff_cards` 新增 `--to-json` / `-ToJson` 与 `--strict` / `-Strict`，自动核对作者手改版是否完整保留锁定数值、标准号与 `[1]` 引用角标，并直接生成可供 `rewrite_docx_safe` 执行的 `replacements.json`。
+- **跨轮 4-gram 模糊顽固段追踪与三平台对齐**：`parse_aigc_report` 在跨轮比对中引入中文 4-gram 重叠率（`≥ 0.25`），为知网（CNKI）补充总 AI 率提取与双字 Log-Odds，为 Python 维普分支补齐 `vip_summary.txt` 输出。
+- **全场景自动化单测与双引擎全 4 脚本 CI**：`tests/test_suite.py` 扩充至 9 大端到端测试组，`.github/workflows/ci.yml` 的 Windows PowerShell 套件升级为覆盖全部 4 个 `.ps1` 脚本。
+
 ## [2.1.0] - 2026-12-27
 
 补齐跨平台支持、OOXML 上下标防误伤保护、脱敏教学示例与三系统自动化 CI：

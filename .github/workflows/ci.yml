@@ -28,50 +28,95 @@ jobs:
         run: python -m unittest discover -s tests -p "test_*.py" -v
 
   powershell-suite:
-    name: PowerShell Native Suite (Windows)
+    name: PowerShell Native Suite (Windows - All 4 Scripts)
     runs-on: windows-latest
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Run PowerShell audit, regression & OOXML styled-run guard tests
+      - name: Run full PowerShell 4-script regression suite
         shell: powershell
         run: |
-          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\audit_style_and_fidelity.ps1 `
-            -TargetPath .\examples\sample_human_after.md `
-            -BaselinePath .\examples\sample_ai_before.md `
-            -CheckCitations
-          $out | ForEach-Object { Write-Host $_ }
-          $joined = $out -join "`n"
-          if ($joined -notmatch '\[PASS\] Numbers OnlyInBaseline : 0') { throw "Baseline numbers mismatch" }
-          if ($joined -notmatch '\[PASS\] Numbers OnlyInTarget   : 0') { throw "Target numbers mismatch" }
-          if ($joined -notmatch '\[PASS\] ZeroCheatChar : 0') { throw "Cheat char guard failed" }
-          if ($joined -notmatch 'UniqueCited=3 \| RefListEntries=3 \| OrderViolations=0') { throw "Citation check failed" }
-
-          # Smoke-test rewrite_docx_safe.ps1 plain cross-run + <w:vertAlign> subscript guard (ASCII-safe for BOM-less PS 5.1 runner)
+          $ErrorActionPreference = "Stop"
           Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $utf8 = New-Object System.Text.UTF8Encoding($false)
-          $tmp = Join-Path $env:RUNNER_TEMP 'ps_ooxml_ci'
+          $tmp = Join-Path $env:RUNNER_TEMP 'ps_v22_ci'
+          if (Test-Path $tmp) { Remove-Item -Recurse -Force $tmp }
           New-Item -ItemType Directory -Path $tmp -Force | Out-Null
+
+          # 1) audit_style_and_fidelity.ps1 on examples + -Strict + -JsonOut
+          $auditJson = Join-Path $tmp 'audit.json'
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\audit_style_and_fidelity.ps1 `
+            -TargetPath .\examples\sample_human_after.md `
+            -BaselinePath .\examples\sample_ai_before.md `
+            -CheckCitations -Strict -JsonOut $auditJson
+          if ($LASTEXITCODE -ne 0) { throw "Audit strict failed (exit=$LASTEXITCODE)" }
+          $joined = $out -join "`n"
+          if ($joined -notmatch '\[PASS\] Numbers OnlyInBaseline : 0') { throw "Baseline numbers mismatch" }
+          if ($joined -notmatch '\[PASS\] ParallelStart : 0') { throw "ParallelStart check missing" }
+          if ($joined -notmatch '\[PASS\] EnAbstractAi  : 0') { throw "EnAbstractAi check missing" }
+          if (-not (Test-Path $auditJson)) { throw "JsonOut file missing" }
+
+          # 2) Build synthetic DOCX with subscript, Word field, hyperlink, unused blue styles.xml, fill="auto" table & comments.xml
           $docx = Join-Path $tmp 'demo.docx'
-          $docXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>world.</w:t></w:r></w:p><w:p><w:r><w:t>Flue CO</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t> capture.</w:t></w:r></w:p></w:body></w:document>'
+          $docXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><w:body><w:p><w:r><w:rPr><w:color w:val="000000"/></w:rPr><w:t>Hello </w:t></w:r><w:r><w:t>world.</w:t></w:r></w:p><w:p><w:r><w:t>Flue CO</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t> capture </w:t></w:r><w:r><w:fldChar w:fldCharType="begin"/></w:r><w:r><w:instrText>ADDIN EN.CITE 999</w:instrText></w:r><w:r><w:fldChar w:fldCharType="separate"/></w:r><w:r><w:t>[1]</w:t></w:r><w:r><w:fldChar w:fldCharType="end"/></w:r><w:r><w:t> done.</w:t></w:r></w:p><w:p><w:r><w:t>See </w:t></w:r><w:hyperlink r:id="rId1"><w:r><w:t>link</w:t></w:r></w:hyperlink><w:r><w:t> now.</w:t></w:r></w:p><w:p><m:oMath><m:r><m:t>E=mc^2</m:t></m:r></m:oMath></w:p><w:tbl><w:tr><w:tc><w:tcPr><w:shd w:val="clear" w:color="auto" w:fill="auto"/></w:tcPr><w:p><w:r><w:t>91.4</w:t></w:r></w:p></w:tc></w:tr></w:tbl></w:body></w:document>'
+          $stylesXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:styles xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:style w:type="paragraph" w:styleId="H1"><w:rPr><w:color w:val="2F5496"/></w:rPr></w:style></w:styles>'
           $ctXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
           $z = [System.IO.Compression.ZipFile]::Open($docx, [System.IO.Compression.ZipArchiveMode]::Create)
-          foreach ($kv in @(@('[Content_Types].xml', $ctXml), @('word/document.xml', $docXml))) {
+          foreach ($kv in @(@('[Content_Types].xml', $ctXml), @('word/document.xml', $docXml), @('word/styles.xml', $stylesXml))) {
             $e = $z.CreateEntry($kv[0]); $sw = New-Object System.IO.StreamWriter($e.Open(), $utf8); $sw.Write($kv[1]); $sw.Dispose()
           }
           $z.Dispose()
 
+          # 3) rewrite_docx_safe.ps1: -DryRun, real write + non-clobbering .bak, vertAlign/field/hyperlink guards
           $jOk = Join-Path $tmp 'ok.json'
           [System.IO.File]::WriteAllText($jOk, '[{"search_key":"world","old_text":"Hello world.","new_text":"Hello revised world."}]', $utf8)
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jOk -NoBackup
-          if ($LASTEXITCODE -ne 0) { throw "Plain cross-run rewrite failed (exit=$LASTEXITCODE)" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jOk -DryRun
+          if ($LASTEXITCODE -ne 0) { throw "DryRun failed (exit=$LASTEXITCODE)" }
+          if (Test-Path ($docx + '.bak')) { throw "DryRun must not create .bak" }
 
-          $jGuard = Join-Path $tmp 'guard.json'
-          [System.IO.File]::WriteAllText($jGuard, '[{"search_key":"Flue","old_text":"Flue CO2 capture.","new_text":"Flue CO2 uptake."}]', $utf8)
-          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jGuard -NoBackup
-          if ($LASTEXITCODE -ne 2) { throw "Styled-run guard did not block subscript crossing (exit=$LASTEXITCODE)" }
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jOk -Strict
+          if ($LASTEXITCODE -ne 0) { throw "Strict rewrite failed (exit=$LASTEXITCODE)" }
+          if (-not (Test-Path ($docx + '.bak'))) { throw "Backup .bak missing" }
 
-          Write-Host "POWERSHELL_SMOKE_PASS"
+          foreach ($case in @(
+            @('sub', 'Flue CO2 capture', 'Flue CO2 uptake'),
+            @('fld', 'capture [1] done.', 'capture [1] end.'),
+            @('hl', 'See link now.', 'See ref now.')
+          )) {
+            $jf = Join-Path $tmp ("g_" + $case[0] + ".json")
+            [System.IO.File]::WriteAllText($jf, ('[{"search_key":"","old_text":"' + $case[1] + '","new_text":"' + $case[2] + '"}]'), $utf8)
+            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jf -Strict
+            if ($LASTEXITCODE -ne 2) { throw ("Guard did not block " + $case[0] + " (exit=" + $LASTEXITCODE + ")") }
+          }
+
+          # 4) parse_aigc_report.ps1: PaperYY with trailing JS + Zip-Slip guard
+          $pyyHtml = Join-Path $tmp 'pyy.html'
+          [System.IO.File]::WriteAllText($pyyHtml, '<script>var d = {"title":"t","score":"10.0","high":"10.0","medium":"0.0","low":"90.0","unchecked":"0.0","wordCount":100,"paragraphs":[{"parts":[{"level":"high","text":"Sample high paragraph with value 91.4% and citation [1] exceeding fifty characters for card testing."}]}]}; init(d);</script>', $utf8)
+          $parsedDir = Join-Path $tmp 'parsed'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\parse_aigc_report.ps1 -ReportPath $pyyHtml -OutDir $parsedDir
+          if ($LASTEXITCODE -ne 0) { throw "PaperYY parse failed (exit=$LASTEXITCODE)" }
+
+          $evilZip = Join-Path $tmp 'evil.zip'
+          $ze = [System.IO.Compression.ZipFile]::Open($evilZip, [System.IO.Compression.ZipArchiveMode]::Create)
+          $ee = $ze.CreateEntry('../escape.html'); $swe = New-Object System.IO.StreamWriter($ee.Open(), $utf8); $swe.Write('bad'); $swe.Dispose(); $ze.Dispose()
+          $ErrorActionPreference = "Continue"
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\parse_aigc_report.ps1 -ReportPath $evilZip -OutDir (Join-Path $tmp 'evil_out') 2>&1 | Out-Null
+          $zipExit = $LASTEXITCODE
+          $ErrorActionPreference = "Stop"
+          if ($zipExit -eq 0) { throw "Zip-Slip guard failed to reject evil.zip" }
+
+          # 5) generate_handoff_cards.ps1: export cards + round-trip -ToJson -Strict
+          $cardsMd = Join-Path $tmp 'cards.md'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\generate_handoff_cards.ps1 -PartsPath (Join-Path $parsedDir 'parts.txt') -OutPath $cardsMd -MinLen 20
+          if ($LASTEXITCODE -ne 0) { throw "Card export failed (exit=$LASTEXITCODE)" }
+          $cTxt = [System.IO.File]::ReadAllText($cardsMd, $utf8)
+          $cTxt = $cTxt -replace '(?m)^---\r?$', "Rewritten sample paragraph preserving 91.4% and citation [1] cleanly.`r`n`r`n---"
+          [System.IO.File]::WriteAllText($cardsMd, $cTxt, $utf8)
+          $cardsJson = Join-Path $tmp 'cards_reps.json'
+          powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\generate_handoff_cards.ps1 -ToJson $cardsMd -OutPath $cardsJson -Strict
+          if ($LASTEXITCODE -ne 0) { throw "Cards -ToJson -Strict failed (exit=$LASTEXITCODE)" }
+
+          Write-Host "POWERSHELL_ALL_4_SCRIPTS_PASS"
           exit 0
