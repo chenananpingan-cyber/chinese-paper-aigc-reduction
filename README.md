@@ -7,7 +7,7 @@
 
 面向**中文学术论文（期刊论文 / 学位论文 / 课程论文）**的**预防性写作 + 数据驱动降 AIGC 率 + 协同降查重 + 防上下标破坏的原生 OOXML 无损 `.docx` 改写**全链路 Agent Skill。
 
-本技能提炼自真实论文在 **PaperYY + 维普（VIP `r729`）+ 核心期刊真人样本（`8.3%`）** 下的多轮实测逆向实验，并融合了 GitHub 开源学术去 AI 化生态的工程实践，同时提供 **Windows 原生 PowerShell** 与 **macOS / Linux / Windows 跨平台 Python 3 标准库**两套完全零外部依赖的自动化脚本（均通过三系统 GitHub Actions CI 回归验证）：
+本技能提炼自真实论文在 **PaperYY + 维普（VIP `r729`）+ 核心期刊真人样本（`8.3%`）** 下的多轮实测逆向实验，并融合了 GitHub 开源学术去 AI 化生态的工程实践，同时提供 **Windows 原生 PowerShell** 与 **macOS / Linux / Windows 跨平台 Python 3 标准库**两套完全零外部依赖的自动化脚本（均通过 POSIX/Linux + Windows GitHub Actions CI 回归验证）：
 
 1. **双模式全周期**：起草前提供“预防性写作 8 法则”，成稿后提供“报告驱动锁绿打红修复”与“单段 `<800` 字 / 整节 `>800` 字自适应路由”；
 2. **三平台全覆盖 + 跨轮交叉定位**：支持解析 **PaperYY / 维普（VIP `r729`）/ 知网（CNKI）** 报告，支持对比上一轮报告自动锁定连续标红的 `STUBBORN_PERSISTENT` 顽固段与双字词频 Log-Odds；
@@ -38,7 +38,7 @@ chinese-paper-aigc-reduction/
 ├── README.md                                  # 开源说明文档
 ├── CHANGELOG.md                               # 版本迭代日志
 ├── LICENSE                                    # MIT 协议
-├── .github/workflows/ci.yml                   # Ubuntu + macOS + Windows 三系统自动化 CI
+├── .github/workflows/ci.yml                   # Linux (POSIX) + Windows 双引擎自动化 CI
 ├── references/
 │   ├── empirical-fingerprint-guide.md         # 三平台矩阵、量化靶心、8大高危句式与红绿词表
 │   ├── plagiarism-and-cnki-guide.md           # 预防写作8法则、协同降查重与Word防穿帮规范
