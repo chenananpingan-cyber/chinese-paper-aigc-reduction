@@ -48,14 +48,14 @@ jobs:
           if ($joined -notmatch '\[PASS\] ZeroCheatChar : 0') { throw "Cheat char guard failed" }
           if ($joined -notmatch 'UniqueCited=3 \| RefListEntries=3 \| OrderViolations=0') { throw "Citation check failed" }
 
-          # Smoke-test rewrite_docx_safe.ps1 plain cross-run + <w:vertAlign> subscript guard
+          # Smoke-test rewrite_docx_safe.ps1 plain cross-run + <w:vertAlign> subscript guard (ASCII-safe for BOM-less PS 5.1 runner)
           Add-Type -AssemblyName System.IO.Compression
           Add-Type -AssemblyName System.IO.Compression.FileSystem
           $utf8 = New-Object System.Text.UTF8Encoding($false)
           $tmp = Join-Path $env:RUNNER_TEMP 'ps_ooxml_ci'
           New-Item -ItemType Directory -Path $tmp -Force | Out-Null
           $docx = Join-Path $tmp 'demo.docx'
-          $docXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>这是</w:t></w:r><w:r><w:t>测试文本。</w:t></w:r></w:p><w:p><w:r><w:t>含CO</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t>烟气。</w:t></w:r></w:p></w:body></w:document>'
+          $docXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><w:document xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"><w:body><w:p><w:r><w:t>Hello </w:t></w:r><w:r><w:t>world.</w:t></w:r></w:p><w:p><w:r><w:t>Flue CO</w:t></w:r><w:r><w:rPr><w:vertAlign w:val="subscript"/></w:rPr><w:t>2</w:t></w:r><w:r><w:t> capture.</w:t></w:r></w:p></w:body></w:document>'
           $ctXml = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?><Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="xml" ContentType="application/xml"/><Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/></Types>'
           $z = [System.IO.Compression.ZipFile]::Open($docx, [System.IO.Compression.ZipArchiveMode]::Create)
           foreach ($kv in @(@('[Content_Types].xml', $ctXml), @('word/document.xml', $docXml))) {
@@ -64,12 +64,12 @@ jobs:
           $z.Dispose()
 
           $jOk = Join-Path $tmp 'ok.json'
-          [System.IO.File]::WriteAllText($jOk, '[{"search_key":"测试文本","old_text":"这是测试文本。","new_text":"这是改写文本。"}]', $utf8)
+          [System.IO.File]::WriteAllText($jOk, '[{"search_key":"world","old_text":"Hello world.","new_text":"Hello revised world."}]', $utf8)
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jOk -NoBackup
           if ($LASTEXITCODE -ne 0) { throw "Plain cross-run rewrite failed (exit=$LASTEXITCODE)" }
 
           $jGuard = Join-Path $tmp 'guard.json'
-          [System.IO.File]::WriteAllText($jGuard, '[{"search_key":"含CO","old_text":"含CO2烟气。","new_text":"含CO2尾气。"}]', $utf8)
+          [System.IO.File]::WriteAllText($jGuard, '[{"search_key":"Flue","old_text":"Flue CO2 capture.","new_text":"Flue CO2 uptake."}]', $utf8)
           powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jGuard -NoBackup
           if ($LASTEXITCODE -ne 2) { throw "Styled-run guard did not block subscript crossing (exit=$LASTEXITCODE)" }
 
