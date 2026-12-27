@@ -1,0 +1,48 @@
+name: Cross-Platform CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  python-suite:
+    name: Python Stdlib Suite (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      matrix:
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Run zero-dependency Python test suite
+        run: python -m unittest discover -s tests -p "test_*.py" -v
+
+  powershell-suite:
+    name: PowerShell Native Suite (Windows)
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Run PowerShell audit & regression smoke test on examples
+        shell: powershell
+        run: |
+          $out = powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\audit_style_and_fidelity.ps1 `
+            -TargetPath .\examples\sample_human_after.md `
+            -BaselinePath .\examples\sample_ai_before.md `
+            -CheckCitations
+          $out | ForEach-Object { Write-Host $_ }
+          $joined = $out -join "`n"
+          if ($joined -notmatch '\[PASS\] Numbers OnlyInBaseline : 0') { throw "Baseline numbers mismatch" }
+          if ($joined -notmatch '\[PASS\] Numbers OnlyInTarget   : 0') { throw "Target numbers mismatch" }
+          if ($joined -notmatch '\[PASS\] ZeroCheatChar : 0') { throw "Cheat char guard failed" }
+          if ($joined -notmatch 'UniqueCited=3 \| RefListEntries=3 \| OrderViolations=0') { throw "Citation check failed" }
+          Write-Host "POWERSHELL_SMOKE_PASS"

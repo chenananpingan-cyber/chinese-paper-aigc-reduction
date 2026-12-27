@@ -1,5 +1,15 @@
 # Changelog
 
+## [2.1.0] - 2026-12-27
+
+补齐跨平台支持、OOXML 上下标防误伤保护、脱敏教学示例与三系统自动化 CI：
+
+### Added
+- **全套零依赖跨平台 Python 3 标准库脚本（`scripts/py/`）**：`parse_aigc_report.py`、`audit_style_and_fidelity.py`、`rewrite_docx_safe.py`、`generate_handoff_cards.py`，与 Windows PowerShell 脚本功能 100% 对等，支持 macOS / Linux / Windows 开箱即用（零 `pip` 依赖）。
+- **OOXML 上下标/角标防误伤保护**：`rewrite_docx_safe.ps1` 与 `scripts/py/rewrite_docx_safe.py` 均新增 `<w:vertAlign>` 检测，若替换跨过化学式下标（如 `CO₂`）或引用上标（如 `[1]`），默认拦截并输出 `SKIPPED_STYLED_RUN` 提示（仅显式传入 `-AllowStyledCross` / `--allow-styled-cross` 时放行）。
+- **脱敏教学对照示例（`examples/`）**：新增 `sample_ai_before.md`、`sample_human_after.md`（17 项体检 + 零数值/公式/表格/引文/限定词损耗回归全绿）与 `replacements.example.json`。
+- **全自动单元测试与三系统 CI**：新增 `tests/test_suite.py` 与 `.github/workflows/ci.yml`（覆盖 `ubuntu-latest`、`macos-latest`、`windows-latest` Python 测试矩阵 + Windows PowerShell 实测）。
+
 ## [2.0.0] - 2026-12-27
 
 基于对 GitHub 开源学术降 AIGC 与中文去 AI 味生态代表项目的深入研读与方法融合，完成架构级升级：

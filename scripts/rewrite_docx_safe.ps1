@@ -19,7 +19,9 @@ param(
     [Parameter(Mandatory = $true)]
     [string]$ReplacementsPath,
 
-    [switch]$NoBackup
+    [switch]$NoBackup,
+
+    [switch]$AllowStyledCross
 )
 
 $ErrorActionPreference = "Stop"
@@ -31,8 +33,11 @@ if (-not (Test-Path -LiteralPath $ReplacementsPath)) { Write-Error "Replacements
 
 $resolvedDocx = (Resolve-Path -LiteralPath $DocxPath).Path
 $repJsonRaw = [System.IO.File]::ReadAllText($ReplacementsPath, [Text.Encoding]::UTF8)
-$parsedJson = $repJsonRaw | ConvertFrom-Json
-$reps = if ($parsedJson -is [System.Array]) { $parsedJson } else { @($parsedJson) }
+$parsedJson = ConvertFrom-Json -InputObject $repJsonRaw
+$reps = New-Object System.Collections.Generic.List[object]
+if ($null -ne $parsedJson) {
+    foreach ($item in $parsedJson) { [void]$reps.Add($item) }
+}
 if ($reps.Count -eq 0) { Write-Error "No replacement entries found in $ReplacementsPath"; exit 1 }
 
 # Create safety backup unless -NoBackup specified
@@ -84,16 +89,24 @@ function Set-TextNodePreserve {
     }
 }
 
+function Test-RunHasVertAlign {
+    param([System.Xml.XmlNode]$tNode)
+    $rNode = $tNode.ParentNode
+    if ($null -eq $rNode) { return $false }
+    $va = $rNode.SelectSingleNode("./w:rPr/w:vertAlign", $nsMgr)
+    return ($null -ne $va)
+}
+
 function Replace-InParagraph {
-    param([System.Xml.XmlNode]$pNode, [string]$oldText, [string]$newText)
+    param([System.Xml.XmlNode]$pNode, [string]$oldText, [string]$newText, [bool]$allowStyled)
     $tNodes = @($pNode.SelectNodes(".//w:t", $nsMgr))
-    if ($tNodes.Count -eq 0) { return $false }
+    if ($tNodes.Count -eq 0) { return "MISS" }
 
     $sbFull = New-Object System.Text.StringBuilder
     foreach ($tn in $tNodes) { [void]$sbFull.Append($tn.InnerText) }
     $full = $sbFull.ToString()
     $idx = $full.IndexOf($oldText, [System.StringComparison]::Ordinal)
-    if ($idx -lt 0) { return $false }
+    if ($idx -lt 0) { return "MISS" }
 
     # Fast path: single <w:t> contains entire oldText
     foreach ($tn in $tNodes) {
@@ -102,7 +115,7 @@ function Replace-InParagraph {
         if ($pos -ge 0) {
             $updated = $cur.Substring(0, $pos) + $newText + $cur.Substring($pos + $oldText.Length)
             Set-TextNodePreserve -tNode $tn -val $updated
-            return $true
+            return "OK"
         }
     }
 
@@ -123,6 +136,15 @@ function Replace-InParagraph {
     $endNode   = $charNode[$endPos]
     $endOff    = $charOff[$endPos]
 
+    # Guard against flattening superscript/subscript runs (e.g., CO2 subscript or [1] citation)
+    if (-not $allowStyled -and $startNode -ne $endNode) {
+        for ($chk = $startNode; $chk -le $endNode; $chk++) {
+            if (Test-RunHasVertAlign -tNode $tNodes[$chk]) {
+                return ("STYLED_GUARD:" + $tNodes[$chk].InnerText)
+            }
+        }
+    }
+
     $prefix = $tNodes[$startNode].InnerText.Substring(0, $startOff)
     $suffix = $tNodes[$endNode].InnerText.Substring($endOff + 1)
 
@@ -135,7 +157,7 @@ function Replace-InParagraph {
         }
         Set-TextNodePreserve -tNode $tNodes[$endNode] -val $suffix
     }
-    return $true
+    return "OK"
 }
 
 $pNodes = @($xmlDoc.SelectNodes("//w:body//w:p", $nsMgr))
@@ -165,11 +187,18 @@ foreach ($rep in $reps) {
 
         $keyOk = ([string]::IsNullOrEmpty($sKey) -or $pFull.Contains($sKey))
         if ($keyOk -and $pFull.Contains($oldT)) {
-            if (Replace-InParagraph -pNode $p -oldText $oldT -newText $newT) {
+            $res = Replace-InParagraph -pNode $p -oldText $oldT -newText $newT -allowStyled $AllowStyledCross.IsPresent
+            $preview = if ($sKey.Length -gt 36) { $sKey.Substring(0, 36) + "..." } else { $sKey }
+            if ($res -eq "OK") {
                 $applied++
                 $matched = $true
-                $preview = if ($sKey.Length -gt 36) { $sKey.Substring(0, 36) + "..." } else { $sKey }
                 Write-Output ("  OK: " + $preview)
+                break
+            } elseif ($res.StartsWith("STYLED_GUARD:")) {
+                $styledTxt = $res.Substring(13)
+                $matched = $true
+                $failedList.Add("STYLED_GUARD($styledTxt): $preview")
+                Write-Warning ("  SKIPPED_STYLED_RUN: replacement crosses superscript/subscript '$styledTxt' in [$preview]. Split around formula/citation or pass -AllowStyledCross.")
                 break
             }
         }

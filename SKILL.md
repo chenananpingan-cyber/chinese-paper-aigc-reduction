@@ -1,10 +1,10 @@
 ---
 name: chinese-paper-aigc-reduction
 description: >-
-  中文学术论文系统化降 AIGC 率与协同降查重工作流（v2.0.0）。融合 PaperYY、维普（VIP r729）与知网（CNKI）三大平台实证特征及真人核心期刊对照基线，提供“预防性起草规则 + 报告驱动锁绿打红修复 + 原生 OOXML 无损 DOCX 改写 + 跨轮交叉定位 + 零内容损耗与限定词守恒回归 + 平台期人机协同收口”。当用户需要降低中文论文 AI 率、解析 AIGC 检测报告（ZIP/HTML）、安全改写 Word 论文且不破坏格式/数据/公式/表格/引文、或从源头起草低 AI 痕迹论文段落时使用本技能。
+  中文学术论文系统化降 AIGC 率与协同降查重工作流（v2.1.0，Windows/macOS/Linux 跨平台零依赖）。融合 PaperYY、维普（VIP r729）与知网（CNKI）三大平台实证特征及真人核心期刊对照基线，提供“预防性起草规则 + 报告驱动锁绿打红修复 + 防上下标误伤的原生 OOXML 无损 DOCX 改写 + 跨轮交叉定位 + 零内容损耗与限定词守恒回归 + 平台期人机协同收口”。当用户需要降低中文论文 AI 率、解析 AIGC 检测报告（ZIP/HTML）、安全改写 Word 论文且不破坏格式/数据/公式/表格/引文、或从源头起草低 AI 痕迹论文段落时使用本技能。
 ---
 
-# 中文学术论文降 AIGC 与协同降查重工作流（v2.0.0）
+# 中文学术论文降 AIGC 与协同降查重工作流（v2.1.0）
 
 本技能面向中文期刊论文、学位论文与课程论文，提供**预防性写作 + 数据驱动事后修复**双模式、**零内容损耗**的降 AIGC 与协同降查重闭环。
 
@@ -68,13 +68,17 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "./scripts/audit_style_and_f
    - 清理单字书面连接词（`若/便/至/按/但/不过/或/以防`）与 LLM 过渡套话，替换为实测高绿红比的双字平实词（`按照/但是/由于/或者/产生/形成/超过/主要/到`）；
    - 运用知网/维普通用的**句法重构技巧**：打散三/四项同构排比、挪动术语的句法位置（从主语挪到宾语或话题，不动术语本身）、把 `式中：` 附加说明独立成段、制造长短句自然交替；
    - 若同时降查重，遵循 [降查重与预防写作指南](./references/plagiarism-and-cnki-guide.md) 的 5 种安全重构法。
-2. **仅持有 `.docx` Word 稿件时的无损原地回填**：
-   - 将本轮改写整理为 `replacements.json`（每项含 `search_key`、`old_text`、`new_text`，单批建议 `10–20` 条），调用原生 OOXML 安全替换脚本（**零 Python 依赖，只改 `<w:t>` 文本节点，完整保留样式、三线表、图片、OMML 公式与页眉页脚**）：
+2. **仅持有 `.docx` Word 稿件时的无损原地回填（内置上下标/角标防误伤保护）**：
+   - 将本轮改写整理为 `replacements.json`（参考 [examples/replacements.example.json](./examples/replacements.example.json)，单批建议 `10–20` 条），调用原生 OOXML 安全替换脚本（**零外部依赖，只改 `<w:t>` 文本节点；若替换跨过化学式下标或引用上标 `<w:vertAlign>` 将自动拦截并提示分段绕开**）：
 
 ```powershell
+# Windows (PowerShell 5.1+, 零依赖)
 powershell -NoProfile -ExecutionPolicy Bypass -File "./scripts/rewrite_docx_safe.ps1" `
   -DocxPath "<论文.docx>" `
   -ReplacementsPath "<replacements.json>"
+
+# macOS / Linux / Windows (Python 3 标准库, 零依赖)
+python3 ./scripts/py/rewrite_docx_safe.py --docx "<论文.docx>" --replacements "<replacements.json>"
 ```
 
 ### 第 5 步：零损耗 + 限定词守恒回归与 Word 卫生门禁
@@ -107,12 +111,11 @@ powershell -NoProfile -ExecutionPolicy Bypass -File "./scripts/generate_handoff_
 
 ---
 
-## 参考文档与脚本索引
+## 参考文档、脚本与示例索引
 
 - 实证特征库、三大平台对照与改写范例：[references/empirical-fingerprint-guide.md](./references/empirical-fingerprint-guide.md)
 - 协同降查重、预防性写作 8 法则与排版防穿帮：[references/plagiarism-and-cnki-guide.md](./references/plagiarism-and-cnki-guide.md)
 - 跨轮交叉定位与平台期人机协同收口：[references/human-polish-handoff.md](./references/human-polish-handoff.md)
-- 报告解析与跨轮对比脚本：[scripts/parse_aigc_report.ps1](./scripts/parse_aigc_report.ps1)
-- 风格体检、限定词与零损耗回归脚本：[scripts/audit_style_and_fidelity.ps1](./scripts/audit_style_and_fidelity.ps1)
-- 原生 OOXML 无损 DOCX 改写脚本：[scripts/rewrite_docx_safe.ps1](./scripts/rewrite_docx_safe.ps1)
-- 顽固红段手改卡片生成脚本：[scripts/generate_handoff_cards.ps1](./scripts/generate_handoff_cards.ps1)
+- 脱敏改写对照示例：[examples/sample_ai_before.md](./examples/sample_ai_before.md) → [examples/sample_human_after.md](./examples/sample_human_after.md)
+- Windows PowerShell 原生脚本（零依赖）：[parse_aigc_report.ps1](./scripts/parse_aigc_report.ps1)、[audit_style_and_fidelity.ps1](./scripts/audit_style_and_fidelity.ps1)、[rewrite_docx_safe.ps1](./scripts/rewrite_docx_safe.ps1)、[generate_handoff_cards.ps1](./scripts/generate_handoff_cards.ps1)
+- macOS / Linux / Windows 跨平台 Python 3 标准库脚本（零依赖）：[parse_aigc_report.py](./scripts/py/parse_aigc_report.py)、[audit_style_and_fidelity.py](./scripts/py/audit_style_and_fidelity.py)、[rewrite_docx_safe.py](./scripts/py/rewrite_docx_safe.py)、[generate_handoff_cards.py](./scripts/py/generate_handoff_cards.py)
