@@ -96,6 +96,9 @@ def replace_in_paragraph(p_elem, old_text, new_text, parent_map, allow_styled=Fa
 
 
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Safe OOXML in-place .docx text rewriter (stdlib only).")
     ap.add_argument("--docx", required=True, help="Target .docx file path")
     ap.add_argument("--replacements", required=True, help="JSON file with replacement entries")

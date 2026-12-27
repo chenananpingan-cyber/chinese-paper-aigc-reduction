@@ -58,6 +58,9 @@ def uniq(seq):
 
 
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Audit Chinese paper AIGC style, zero-loss fidelity, and DOCX hygiene.")
     ap.add_argument("--target", required=True, help="Target manuscript (.md, .txt, or .docx)")
     ap.add_argument("--baseline", default="", help="Optional baseline file for zero-loss & qualifier regression")

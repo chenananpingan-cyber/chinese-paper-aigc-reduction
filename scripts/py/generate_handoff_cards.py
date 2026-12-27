@@ -21,6 +21,9 @@ def uniq(seq):
 
 
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Generate prioritized human polish cards.")
     ap.add_argument("--parts", required=True, help="Path to parts.txt or stubborn_parts.txt")
     ap.add_argument("--out", default="./human_polish_cards.md", help="Output Markdown path")

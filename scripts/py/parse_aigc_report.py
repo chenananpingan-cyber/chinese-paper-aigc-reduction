@@ -112,6 +112,9 @@ def run_cross_round_diff(cur_parts_path, prev_parts_path, out_dir):
 
 
 def main():
+    for _s in (sys.stdout, sys.stderr):
+        if hasattr(_s, "reconfigure"):
+            _s.reconfigure(encoding="utf-8", errors="replace")
     ap = argparse.ArgumentParser(description="Parse PaperYY, VIP r729, or CNKI AIGC reports.")
     ap.add_argument("--report", required=True, help="Path to .zip, extracted directory, .html, or .txt")
     ap.add_argument("--out-dir", default="", help="Output directory")
