@@ -1,4 +1,4 @@
-﻿﻿<#
+﻿<#
 .SYNOPSIS
     Safe in-place OOXML text replacement for Word (.docx) files without breaking formatting (v2.2.0).
 .DESCRIPTION

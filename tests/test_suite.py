@@ -116,8 +116,9 @@ class SkillTestSuite(unittest.TestCase):
         for fn in os.listdir(ps_dir):
             if fn.endswith(".ps1"):
                 with open(os.path.join(ps_dir, fn), "rb") as bf:
-                    head = bf.read(3)
-                self.assertEqual(head, b"\xef\xbb\xbf", f"{fn} must be UTF-8 with BOM for English-locale PS 5.1")
+                    head = bf.read(6)
+                self.assertEqual(head[:3], b"\xef\xbb\xbf", f"{fn} must start with single UTF-8 BOM for English-locale PS 5.1")
+                self.assertNotEqual(head[3:6], b"\xef\xbb\xbf", f"{fn} must NOT contain a duplicate UTF-8 BOM")
 
     def test_02_audit_detects_ai_tells_hotspots_and_passes_clean_rewrite(self):
         before = os.path.join(EXAMPLES, "sample_ai_before.md")
