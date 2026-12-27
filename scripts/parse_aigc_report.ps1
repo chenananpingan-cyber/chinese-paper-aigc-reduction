@@ -1,4 +1,4 @@
-<#
+﻿﻿<#
 .SYNOPSIS
     Parse PaperYY, VIP (维普 r729), or CNKI (知网) AIGC report (.zip / folder / .html / .txt) with cross-round diffing (v2.2.0).
 .DESCRIPTION

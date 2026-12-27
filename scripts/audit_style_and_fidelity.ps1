@@ -1,4 +1,4 @@
-<#
+﻿﻿<#
 .SYNOPSIS
     Audit Chinese academic paper AIGC style metrics, empirical AI sentence patterns,
     paragraph-level local risk hotspots, zero-loss + qualifier conservation regression,

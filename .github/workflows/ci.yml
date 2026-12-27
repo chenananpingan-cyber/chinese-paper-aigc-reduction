@@ -87,8 +87,11 @@ jobs:
           )) {
             $jf = Join-Path $tmp ("g_" + $case[0] + ".json")
             [System.IO.File]::WriteAllText($jf, ('[{"search_key":"","old_text":"' + $case[1] + '","new_text":"' + $case[2] + '"}]'), $utf8)
-            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jf -Strict
-            if ($LASTEXITCODE -ne 2) { throw ("Guard did not block " + $case[0] + " (exit=" + $LASTEXITCODE + ")") }
+            $ErrorActionPreference = "Continue"
+            powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\rewrite_docx_safe.ps1 -DocxPath $docx -ReplacementsPath $jf -Strict 2>&1 | Out-Null
+            $gExit = $LASTEXITCODE
+            $ErrorActionPreference = "Stop"
+            if ($gExit -ne 2) { throw ("Guard did not block " + $case[0] + " (exit=" + $gExit + ")") }
           }
 
           # 4) parse_aigc_report.ps1: PaperYY with trailing JS + Zip-Slip guard

@@ -111,6 +111,13 @@ class SkillTestSuite(unittest.TestCase):
         for m in re.finditer(r"\]\(\./([^)#]+)\)", txt):
             target = os.path.join(ROOT, m.group(1).replace("/", os.sep))
             self.assertTrue(os.path.isfile(target), f"Broken relative link in SKILL.md: {m.group(1)}")
+        # All Windows PowerShell 5.1 scripts with Chinese text MUST start with UTF-8 BOM (EF BB BF)
+        ps_dir = os.path.join(ROOT, "scripts")
+        for fn in os.listdir(ps_dir):
+            if fn.endswith(".ps1"):
+                with open(os.path.join(ps_dir, fn), "rb") as bf:
+                    head = bf.read(3)
+                self.assertEqual(head, b"\xef\xbb\xbf", f"{fn} must be UTF-8 with BOM for English-locale PS 5.1")
 
     def test_02_audit_detects_ai_tells_hotspots_and_passes_clean_rewrite(self):
         before = os.path.join(EXAMPLES, "sample_ai_before.md")

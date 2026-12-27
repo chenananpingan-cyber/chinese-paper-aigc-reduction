@@ -1,4 +1,4 @@
-<#
+﻿﻿<#
 .SYNOPSIS
     Generate prioritized human-in-the-loop polish cards OR convert completed cards
     back into anchor-verified replacements.json for rewrite_docx_safe.ps1 (v2.2.0).

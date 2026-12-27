@@ -9,6 +9,7 @@
 - **消除 Word/WPS 纯黑与底纹误报**：将非纯黑与单元格底纹检查精准限定至正文/页眉/页脚/脚注实际渲染 XML（`<w:color>` 非 `000000`/`auto`、`<w:shd>` 非 `auto`/`FFFFFF`），不再受未使用 `styles.xml`/`theme1.xml` 或透明底纹影响；同步修复 PowerShell 版遗漏 `$docxCheat` 触发退出码 `3` 的问题。
 - **嵌套文本框防误吞（`rewrite_docx_safe.py` / `.ps1`）**：仅操作归属当前段落的非嵌套 `<w:t>`，避免外层段落吞并 `<w:txbxContent>` 文本框内容；Python 版补齐完整 `<w:document>` 命名空间扫描并保留原 ZIP 条目压缩属性。
 - **PaperYY 健壮 JSON 提取与 ZIP 解压安全**：改用 `JSONDecoder.raw_decode` / 平衡大括号提取 JSON（兼容 `<script>` 尾部附带 JS 语句），并为 `.zip` 报告解压新增 Zip-Slip 路径穿越拦截。
+- **跨区域 Windows PowerShell 5.1 编码兼容修复**：为全部 4 个 `.ps1` 脚本统一写入 UTF-8 BOM（`EF BB BF`）并在 `tests/test_suite.py` 加入 BOM 守护测试，彻底修复英文区域 Windows（`cp1252`）运行含中文正则 PowerShell 脚本时的解析乱码问题。
 
 ### Added
 - **`.docx`-to-`.docx` 与标准 Markdown 原生表格/公式回归 + Word 终稿卫生门禁**：直接对比两份 `.docx` 的 `<m:oMath>` 公式与 `<w:tbl>` 表格体（以及标准 Markdown 管道表与 `$$...$$` 公式）；新增**残留审阅批注（`word/comments.xml`）**与**未接受修订（`<w:ins>`/`<w:del>`）**审计；新增 `--strict` / `-Strict`（回归失真返回码 `4`）与 `--json-out` / `-JsonOut` 结构化输出。
