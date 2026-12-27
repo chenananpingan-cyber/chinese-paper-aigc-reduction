@@ -338,9 +338,11 @@ elseif ($detectedEngine -eq "cnki") {
     $curLvl = "low"
     $cHigh = 0; $cMed = 0; $cLow = 0; $idx = 0
     foreach ($ln in $lines) {
-        if ($ln -match '高度疑似|AI特征显著|重度疑似') { $curLvl = "high"; continue }
-        if ($ln -match '中度疑似|轻度疑似|疑似AI') { $curLvl = "medium"; continue }
-        if ($ln -match '未见明显|安全区间|非AI') { $curLvl = "low"; continue }
+        if ($ln.Length -lt 40) {
+            if ($ln -match '高度疑似|AI特征显著|重度疑似') { $curLvl = "high"; continue }
+            if ($ln -match '中度疑似|轻度疑似|疑似AI') { $curLvl = "medium"; continue }
+            if ($ln -match '未见明显|安全区间|非AI') { $curLvl = "low"; continue }
+        }
         if ($ln.Length -ge 40 -and ([regex]::Matches($ln, '[\u4e00-\u9fff]')).Count -ge 20) {
             $idx++
             [void]$sb.AppendLine(("P{0:D3} [{1,-10}] len={2,4} | {3}" -f $idx, $curLvl, $ln.Length, $ln))

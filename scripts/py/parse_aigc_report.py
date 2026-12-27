@@ -298,15 +298,16 @@ def main():
         for ln in (x.strip() for x in plain.splitlines()):
             if not ln:
                 continue
-            if re.search(r"高度疑似|AI特征显著|重度疑似", ln):
-                cur_lvl = "high"
-                continue
-            if re.search(r"中度疑似|轻度疑似|疑似AI", ln):
-                cur_lvl = "medium"
-                continue
-            if re.search(r"未见明显|安全区间|非AI", ln):
-                cur_lvl = "low"
-                continue
+            if len(ln) < 40:
+                if re.search(r"高度疑似|AI特征显著|重度疑似", ln):
+                    cur_lvl = "high"
+                    continue
+                if re.search(r"中度疑似|轻度疑似|疑似AI", ln):
+                    cur_lvl = "medium"
+                    continue
+                if re.search(r"未见明显|安全区间|非AI", ln):
+                    cur_lvl = "low"
+                    continue
             if len(ln) >= 40 and len(CJK_RE.findall(ln)) >= 20:
                 idx += 1
                 out_lines.append(f"P{idx:03d} [{cur_lvl:<10}] len={len(ln):4d} | {ln}")
