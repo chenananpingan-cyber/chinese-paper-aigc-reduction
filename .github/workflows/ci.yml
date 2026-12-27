@@ -74,3 +74,4 @@ jobs:
           if ($LASTEXITCODE -ne 2) { throw "Styled-run guard did not block subscript crossing (exit=$LASTEXITCODE)" }
 
           Write-Host "POWERSHELL_SMOKE_PASS"
+          exit 0
