@@ -1,5 +1,19 @@
 # Changelog
 
+## [2.3.0] - 2026-12-28
+
+基于真实维普（VIP `r729`）`46.18% → 6.59%`（A级低风险）终检报告的深度逆向与实测校验，全面修复维普解析器 4 处边界缺陷、沉淀最新跨平台实证盲区，并补齐 macOS 一等公民支持与三端自动化 CI：
+
+### Fixed
+- **维普 `r729` 摘要防图例污染（`parse_aigc_report.py` / `.ps1`）**：优先精准解析 `<div class="r729-analysis-text">` 并将内联 `<strong>` 标签无缝合并，彻底消除隐藏弹窗 `r729-grade-popover` 里 D 级图例文字混入 A 级低风险报告摘要的问题。
+- **维普多段合并片段去重聚合**：按 `data-span-id` 首次出现顺序合并归属同一检测片段的多段 `<span data-span-id="...">`，解决跨段合并导致的 `Total/HIGH/MED/LOW` 重复计数及章节/干预统计失真问题。
+- **维普片段分档阈值精确对齐 `R729_RULES`**：改用维普官方严格阈值 `final_risk > 0.50`（AI 生成）/`0.30 < final_risk <= 0.50`（混合润色）/`<= 0.30`（低风险），并改用平衡大括号 / `JSONDecoder.raw_decode` 解析 `R729_SPANS` 与 `R729_IMAGES`。
+
+### Added
+- **维普官方章节表 + 片段风险明细 + 插图 AI 检测与声明状态**：自动解析 `<section id="r729-chapters">` 章节占比表、输出每条高/中危片段的 `risk% / ai_prob% / 干预类型 / 论述角色`、解析 `R729_IMAGES` 论文插图 AI 特征告警及“AI 使用说明”检测状态。
+- **macOS 真机 CI 与三端指南**：`.github/workflows/ci.yml` 新增 `macos-latest` 测试矩阵（覆盖 `ubuntu-latest` + `macos-latest` + `windows-latest`）；`SKILL.md` 与 `README.md` 优先展示三端通用的 `python3` 命令并补充 macOS 环境检查与 `.docx` 转 PDF 指南。
+- **最新维普 `r729` 实证知识与回归测试**：在 `references/` 记录 `46.18% → 6.59%` 终检曲线、PaperYY 与维普英文摘要判别差异、孤立短 `式中：` 块触发 `改写` 边缘分规避法及 `R729_IMAGES` 插图防雷；在 `tests/test_suite.py` 与 `ci.yml` 补充脱敏构造的维普 `r729` 全特性回归测试。
+
 ## [2.2.0] - 2026-12-27
 
 深度修复真实 Word（`.docx`）XML 解析与误报问题，补齐企业级 OOXML 安全保护与手改卡自动回填闭环：

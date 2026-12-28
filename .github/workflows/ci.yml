@@ -14,7 +14,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ ubuntu-latest, windows-latest ]
+        os: [ ubuntu-latest, macos-latest, windows-latest ]
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -109,6 +109,17 @@ jobs:
           $zipExit = $LASTEXITCODE
           $ErrorActionPreference = "Stop"
           if ($zipExit -eq 0) { throw "Zip-Slip guard failed to reject evil.zip" }
+
+          # 4b) parse_aigc_report.ps1: VIP r729 analysis isolation, span dedup, strict final_risk, chapters & images
+          $vipHtml = Join-Path $tmp 'vip_r729.html'
+          $vipDoc = '<div class="r729-score-center"><b>6.59<span>%</span></b></div><div class="r729-grade-popover"><span>存在较明显且集中的高风险特征，需重点核验</span></div><div class="r729-analysis-text">本文AIGC检测风险值为<strong>6.59%</strong>，整体判定为A级低风险。</div><svg aria-label="未检测到 AI 使用说明"></svg><section id="r729-chapters"><table><tbody><tr><td>1</td><td><span data-r729-chapter-title>外文摘要</span></td><td class="r729-chapter-num">1</td><td class="r729-chapter-num">0</td><td><span class="r729-risk-line"><b>28.74%</b></span></td></tr></tbody></table></section><span data-span-id="aa11">High span text exceeding ten characters for VIP test.</span><span data-span-id="bb22">Medium span text exceeding ten characters for VIP test.</span><span data-span-id="cc33">Merged paragraph part one for deduplication check.</span><span data-span-id="cc33">Merged paragraph part two sharing same span id.</span><script>var R729_SPANS={"aa11":{"final_risk":0.56,"category":"mixed","section_title":"外文摘要","ai_intervention_label":"扩写"},"bb22":{"final_risk":0.48,"category":"human","section_title":"1.4 模型","ai_intervention_label":"改写"},"cc33":{"final_risk":0.20,"category":"mixed","section_title":"3 讨论","ai_intervention_label":"无AI参与"}};var R729_IMAGES={"img1":{"risk_level":"high","final_risk":0.82,"label":"示意图"}};</script>'
+          [System.IO.File]::WriteAllText($vipHtml, $vipDoc, $utf8)
+          $vipOutDir = Join-Path $tmp 'vip_parsed'
+          $vipRes = (powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\parse_aigc_report.ps1 -ReportPath $vipHtml -OutDir $vipOutDir) -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw "VIP r729 parse failed (exit=$LASTEXITCODE)" }
+          if ($vipRes -notmatch 'VIP_SPANS: Total=3 \(MetaTotal=3\) \| HIGH=1 \| MED=1 \| LOW=1') { throw "VIP dedup/threshold mismatch: $vipRes" }
+          if ($vipRes -match '存在较明显且集中的高风险特征') { throw "VIP popover legend leaked into summary" }
+          if ($vipRes -notmatch 'VIP_IMAGES: Total=1 \| Flagged=1') { throw "VIP image check mismatch" }
 
           # 5) generate_handoff_cards.ps1: export cards + round-trip -ToJson -Strict
           $cardsMd = Join-Path $tmp 'cards.md'

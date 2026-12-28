@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Cross-platform automated test suite for chinese-paper-aigc-reduction (v2.2.0).
+Cross-platform automated test suite for chinese-paper-aigc-reduction (v2.3.0).
 Standard library only. Runs on Linux, macOS, and Windows CI.
 """
 import json
@@ -107,7 +107,7 @@ class SkillTestSuite(unittest.TestCase):
         with open(skill_md, "r", encoding="utf-8") as f:
             txt = f.read()
         self.assertTrue(txt.startswith("---\nname: chinese-paper-aigc-reduction\n"))
-        self.assertIn("v2.2.0", txt)
+        self.assertIn("v2.3.0", txt)
         for m in re.finditer(r"\]\(\./([^)#]+)\)", txt):
             target = os.path.join(ROOT, m.group(1).replace("/", os.sep))
             self.assertTrue(os.path.isfile(target), f"Broken relative link in SKILL.md: {m.group(1)}")
@@ -430,6 +430,86 @@ class SkillTestSuite(unittest.TestCase):
             r_amb = run_py("rewrite_docx_safe.py", ["--docx", docx_path, "--replacements", rep_amb, "--strict"])
             self.assertEqual(r_amb.returncode, 2)
             self.assertIn("WARN_AMBIGUOUS", r_amb.stderr)
+
+    def test_10_vip_r729_analysis_dedup_strict_thresholds_chapters_and_images(self):
+        with tempfile.TemporaryDirectory() as td:
+            vip_spans = {
+                "aabb1122": {
+                    "ai_prob": 0.91,
+                    "final_risk": 0.56,
+                    "category": "mixed",
+                    "section_title": "外文摘要",
+                    "ai_intervention_label": "扩写",
+                    "rhetorical_role_label": "背景陈述",
+                },
+                "ccdd3344": {
+                    "ai_prob": 0.65,
+                    "final_risk": 0.48,
+                    "category": "human",
+                    "section_title": "1.4 模型构建",
+                    "ai_intervention_label": "改写",
+                    "rhetorical_role_label": "方法/程序",
+                },
+                "eeff5566": {
+                    "ai_prob": 0.20,
+                    "final_risk": 0.28,
+                    "category": "mixed",
+                    "section_title": "3 讨论",
+                    "ai_intervention_label": "无AI参与",
+                    "rhetorical_role_label": "结果描述",
+                },
+            }
+            vip_imgs = {
+                "img001": {"risk_level": "high", "final_risk": 0.82, "label": "机理示意图"},
+                "img002": {"risk_level": "low", "final_risk": 0.05, "label": "实测数据图"},
+            }
+            vip_html = os.path.join(td, "vip_r729_v23.html")
+            with open(vip_html, "w", encoding="utf-8") as f:
+                f.write(
+                    '<div class="r729-score-center"><b>6.59<span class="r729-score-percent">%</span></b></div>'
+                    # Popover legend containing D-grade high-risk wording that MUST NOT leak into summary
+                    '<div class="r729-grade-popover"><div class="r729-grade-popover-panel">'
+                    '<span>存在较明显且集中的高风险特征，需重点核验 AI 参与情况及相关材料。</span>'
+                    '<p class="r729-grade-popover-tip">全文等级按AI风险值区间展示</p></div></div>'
+                    # Official analysis block with inline <strong> tag
+                    '<section class="r729-card r729-analysis" id="r729-analysis">'
+                    '<div class="r729-analysis-text">本文AIGC检测风险值为<strong>6.59%</strong>，整体判定为A级低风险。系统共形成3个检测片段，其中1个片段呈AI生成特征，1个片段呈混合润色特征，1个片段未见明显AI特征。</div></section>'
+                    # AI disclosure status pill
+                    '<section id="r729-suggestions"><svg aria-label="未检测到 AI 使用说明"></svg></section>'
+                    # Official chapter risk table
+                    '<section id="r729-chapters"><table><tbody>'
+                    '<tr><td>1</td><td><span data-r729-chapter-title>外文摘要</span></td>'
+                    '<td class="r729-chapter-num is-low">1</td><td class="r729-chapter-num">0</td>'
+                    '<td><span class="r729-risk-line"><b>28.74%</b></span></td></tr>'
+                    '<tr data-r729-child="p1"><td></td><td><span data-r729-chapter-title>3 讨论</span></td>'
+                    '<td class="r729-chapter-num is-low">0</td><td class="r729-chapter-num">1</td>'
+                    '<td><span class="r729-risk-line"><b>3.22%</b></span></td></tr>'
+                    '</tbody></table></section>'
+                    # Multi-paragraph span sharing the SAME data-span-id ("eeff5566") -> MUST merge into 1 span!
+                    '<span data-span-id="aabb1122">This abstract fragment exceeds ten characters and triggers high risk.</span>'
+                    '<span data-span-id="ccdd3344">式中：X为示例物理参数，单位为kg/t；Y为测试效率系数，单位为%。</span>'
+                    '<span data-span-id="eeff5566">第一短段用于测试多自然段合并为同一维普检测片段的场景。</span>'
+                    '<span data-span-id="eeff5566">第二短段与上段共享同一个span编号并且应当合并计作一条低风险片段。</span>'
+                    f"<script>var R729_SPANS={json.dumps(vip_spans, ensure_ascii=False)};"
+                    f"var R729_IMAGES={json.dumps(vip_imgs, ensure_ascii=False)};</script>"
+                )
+            out_dir = os.path.join(td, "out_vip23")
+            res = run_py("parse_aigc_report.py", ["--report", vip_html, "--out-dir", out_dir])
+            self.assertEqual(res.returncode, 0, res.stdout + res.stderr)
+            self.assertIn("VIP_RISK_SCORE: 6.59%", res.stdout)
+            self.assertIn("VIP_AI_DISCLOSURE: 未检测到 AI 使用说明", res.stdout)
+            self.assertIn("本文AIGC检测风险值为6.59%，整体判定为A级低风险。", res.stdout)
+            self.assertNotIn("存在较明显且集中的高风险特征", res.stdout)
+            # Deduplicated count MUST be 3 (1 high, 1 med, 1 low), NOT 4!
+            self.assertIn("VIP_SPANS: Total=3 (MetaTotal=3) | HIGH=1 | MED=1 | LOW=1", res.stdout)
+            self.assertIn("VIP OFFICIAL CHAPTER RISK TABLE", res.stdout)
+            self.assertIn("28.74%", res.stdout)
+            self.assertIn("VIP_IMAGES: Total=2 | Flagged=1", res.stdout)
+            self.assertTrue(os.path.isfile(os.path.join(out_dir, "vip_images.json")))
+            with open(os.path.join(out_dir, "vip_summary.txt"), "r", encoding="utf-8") as sf:
+                sum_txt = sf.read()
+            self.assertNotIn("存在较明显且集中的高风险特征", sum_txt)
+            self.assertIn("本文AIGC检测风险值为6.59%，整体判定为A级低风险。", sum_txt)
 
 
 if __name__ == "__main__":

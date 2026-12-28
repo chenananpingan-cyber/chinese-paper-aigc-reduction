@@ -1,12 +1,13 @@
 ﻿<#
 .SYNOPSIS
-    Parse PaperYY, VIP (维普 r729), or CNKI (知网) AIGC report (.zip / folder / .html / .txt) with cross-round diffing (v2.2.0).
+    Parse PaperYY, VIP (维普 r729), or CNKI (知网) AIGC report (.zip / folder / .html / .txt) with cross-round diffing (v2.3.0).
 .DESCRIPTION
     Auto-detects PaperYY, VIP r729, or CNKI report format, guards against Zip-Slip path traversal,
-    uses balanced-brace JSON extraction for PaperYY, extracts overall risk scores & chunk-level
-    parts.txt, prints section HIGH distribution heatmaps and Chinese bigram log-odds, and compares
-    against a previous round's parts.txt (-PrevPartsPath) using exact prefix + 4-gram fuzzy overlap
-    (>= 0.25) to tag STUBBORN_PERSISTENT, NEW_HIGH, and FIXED_OR_CHANGED fragments.
+    uses balanced-brace JSON extraction for PaperYY and VIP R729_SPANS/R729_IMAGES, accurately
+    extracts VIP r729 analysis text (without popover legend noise), merges multi-paragraph spans
+    sharing the same data-span-id, applies strict final_risk > 0.50 / > 0.30 tiering, extracts
+    official chapter tables & AI image checks, prints Chinese bigram log-odds, and compares against
+    a previous round's parts.txt (-PrevPartsPath) using exact prefix + 4-gram fuzzy overlap (>= 0.25).
 .EXAMPLE
     powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\parse_aigc_report.ps1 `
       -ReportPath ".\report_r2.zip" -OutDir ".\parsed_r2" -PrevPartsPath ".\parsed_r1\parts.txt"
@@ -322,56 +323,147 @@ elseif ($detectedEngine -eq "vip") {
     Write-Output "=== VIP (维普 r729) SUMMARY ==="
     $scoreMatch = [regex]::Match($rawContent, 'r729-score-center[^>]*><b>([\d\.]+)<span')
     $vipScore = if ($scoreMatch.Success) { $scoreMatch.Groups[1].Value + "%" } else { "Unknown" }
-
-    $plain = [regex]::Replace($rawContent, '<script[^>]*>.*?</script>', '', 'Singleline')
-    $plain = [regex]::Replace($plain, '<style[^>]*>.*?</style>', '', 'Singleline')
-    $plain = [regex]::Replace($plain, '<[^>]+>', "`n")
-    $plain = [regex]::Replace($plain, '\s*\r?\n\s*', "`n")
-    $summaryLines = @($plain -split "`n" | Where-Object { $_ -match '(?:系统共形成|风险较高的章节|整体判定为|中度风险|轻度风险|高风险)' } | Select-Object -Unique | Select-Object -First 8)
     Write-Output ("VIP_RISK_SCORE: {0}" -f $vipScore)
-    $summaryLines | ForEach-Object { Write-Output ("  " + $_) }
 
-    $spanMeta = @{}
-    $mSpans = [regex]::Match($rawContent, 'var\s+R729_SPANS\s*=\s*(\{[\s\S]*?\})\s*;')
-    if ($mSpans.Success) {
-        $spanJson = $mSpans.Groups[1].Value
-        [System.IO.File]::WriteAllText((Join-Path $OutDir "vip_spans.json"), $spanJson, $utf8NoBom)
-        try {
-            $parsedObj = ConvertFrom-Json -InputObject $spanJson
-            foreach ($prop in $parsedObj.PSObject.Properties) { $spanMeta[$prop.Name] = $prop.Value }
-        } catch { Write-Warning "Failed to parse R729_SPANS JSON directly." }
+    $discMatch = [regex]::Match($rawContent, 'aria-label="([^"]*AI\s*使用说明[^"]*)"')
+    $aiDisclosure = if ($discMatch.Success) { [System.Net.WebUtility]::HtmlDecode($discMatch.Groups[1].Value).Trim() } else { "N/A" }
+    Write-Output ("VIP_AI_DISCLOSURE: {0}" -f $aiDisclosure)
+
+    $summaryLines = New-Object System.Collections.Generic.List[string]
+    $mAna = [regex]::Match($rawContent, '<div[^>]*class="[^"]*r729-analysis-text[^"]*"[^>]*>([\s\S]*?)</div>')
+    if ($mAna.Success) {
+        $anaTxt = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($mAna.Groups[1].Value, '<[^>]+>', '') -replace '\s+', ' ')).Trim()
+        if (-not [string]::IsNullOrWhiteSpace($anaTxt)) { $summaryLines.Add($anaTxt) }
+    }
+    if ($summaryLines.Count -eq 0) {
+        $cleaned = [regex]::Replace($rawContent, '<script[^>]*>.*?</script>', '', 'Singleline')
+        $cleaned = [regex]::Replace($cleaned, '<style[^>]*>.*?</style>', '', 'Singleline')
+        $cleaned = [regex]::Replace($cleaned, '<div[^>]*class="[^"]*r729-grade-popover[^"]*"[\s\S]*?</p>\s*</div>\s*</div>', '')
+        $cleaned = [regex]::Replace($cleaned, '</(?:p|div|li|tr|h[1-6])>|<br\s*/?>', "`n", 'IgnoreCase')
+        $plain = [System.Net.WebUtility]::HtmlDecode([regex]::Replace($cleaned, '<[^>]+>', ''))
+        $seenS = New-Object System.Collections.Generic.HashSet[string]
+        foreach ($rawLn in ($plain -split "`n")) {
+            $ln = ($rawLn -replace '\s+', ' ').Trim()
+            if ([string]::IsNullOrWhiteSpace($ln) -or $seenS.Contains($ln)) { continue }
+            if ($ln -match '全文等级按AI风险值区间展示|存在较明显且集中的高风险特征，需重点核验') { continue }
+            if ($ln -match '(?:系统共形成|风险较高的章节|整体判定为|低风险|中度风险|轻度风险|高风险)') {
+                [void]$seenS.Add($ln)
+                $summaryLines.Add($ln)
+                if ($summaryLines.Count -ge 6) { break }
+            }
+        }
+    }
+    foreach ($sl in $summaryLines) { Write-Output ("  " + $sl) }
+
+    # Official chapter distribution table (<section id="r729-chapters">)
+    $chapterRows = New-Object System.Collections.Generic.List[object]
+    $mChap = [regex]::Match($rawContent, '<section[^>]*id="r729-chapters"[^>]*>([\s\S]*?)</section>')
+    if ($mChap.Success) {
+        $mTbody = [regex]::Match($mChap.Groups[1].Value, '<tbody>([\s\S]*?)</tbody>')
+        $tbodyHtml = if ($mTbody.Success) { $mTbody.Groups[1].Value } else { $mChap.Groups[1].Value }
+        foreach ($trM in [regex]::Matches($tbodyHtml, '<tr([^>]*)>([\s\S]*?)</tr>')) {
+            $trAttrs = $trM.Groups[1].Value
+            $trBody  = $trM.Groups[2].Value
+            $isChild = $trAttrs.Contains('data-r729-child=')
+            $mCt = [regex]::Match($trBody, 'data-r729-chapter-title[^>]*>([\s\S]*?)</span>')
+            $numMs = [regex]::Matches($trBody, '<td[^>]*class="[^"]*r729-chapter-num[^"]*"[^>]*>\s*(\d+)\s*</td>')
+            $mRt = [regex]::Match($trBody, 'class="[^"]*r729-risk-line[^"]*"[\s\S]*?<b>([\d\.]+%)</b>')
+            if ($mCt.Success -and $numMs.Count -ge 2 -and $mRt.Success) {
+                $cName = [System.Net.WebUtility]::HtmlDecode([regex]::Replace($mCt.Groups[1].Value, '<[^>]+>', '')).Trim()
+                $chapterRows.Add([PSCustomObject]@{
+                    IsChild = $isChild
+                    Name    = $cName
+                    Suspect = [int]$numMs[0].Groups[1].Value
+                    Normal  = [int]$numMs[1].Groups[1].Value
+                    Ratio   = $mRt.Groups[1].Value
+                })
+            }
+        }
     }
 
-    $spanTagMatches = [regex]::Matches($rawContent, '<span[^>]*data-span-id="([a-f0-9]+)"[^>]*>([\s\S]*?)</span>')
+    function Extract-VipJsMap {
+        param([string]$VarName)
+        $mv = [regex]::Match($rawContent, "var\s+$VarName\s*=\s*")
+        if (-not $mv.Success) { return @{ Map = @{}; Raw = $null } }
+        $braceIdx = $rawContent.IndexOf('{', $mv.Index + $mv.Length)
+        if ($braceIdx -lt 0) { return @{ Map = @{}; Raw = $null } }
+        $jsRaw = Extract-BalancedJsonObject -Source $rawContent -StartIdx $braceIdx
+        if ([string]::IsNullOrWhiteSpace($jsRaw)) { return @{ Map = @{}; Raw = $null } }
+        $resMap = @{}
+        try {
+            $parsedObj = ConvertFrom-Json -InputObject $jsRaw
+            if ($null -ne $parsedObj) {
+                foreach ($prop in $parsedObj.PSObject.Properties) { $resMap[$prop.Name] = $prop.Value }
+            }
+        } catch { Write-Warning "Failed to parse $VarName JSON directly." }
+        return @{ Map = $resMap; Raw = $jsRaw }
+    }
+
+    $spanExtract = Extract-VipJsMap -VarName "R729_SPANS"
+    $spanMeta = $spanExtract.Map
+    if ($spanExtract.Raw) {
+        [System.IO.File]::WriteAllText((Join-Path $OutDir "vip_spans.json"), $spanExtract.Raw, $utf8NoBom)
+    }
+
+    $imgExtract = Extract-VipJsMap -VarName "R729_IMAGES"
+    $imgMeta = $imgExtract.Map
+    if ($imgMeta.Count -gt 0 -and $imgExtract.Raw) {
+        [System.IO.File]::WriteAllText((Join-Path $OutDir "vip_images.json"), $imgExtract.Raw, $utf8NoBom)
+    }
+
+    # Merge multi-paragraph <span data-span-id="..."> nodes sharing the same VIP span ID
+    $mergedSpans = [ordered]@{}
+    foreach ($sm in [regex]::Matches($rawContent, '<span[^>]*data-span-id="([a-f0-9]+)"[^>]*>([\s\S]*?)</span>')) {
+        $sid = $sm.Groups[1].Value
+        $piece = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($sm.Groups[2].Value, '<[^>]+>', '') -replace '\s+', ' ')).Trim()
+        if ([string]::IsNullOrWhiteSpace($piece)) { continue }
+        if (-not $mergedSpans.Contains($sid)) {
+            $mergedSpans[$sid] = New-Object System.Collections.Generic.List[string]
+        }
+        $mergedSpans[$sid].Add($piece)
+    }
+
     $sb = New-Object System.Text.StringBuilder
     $highTexts = New-Object System.Collections.Generic.List[string]
     $lowTexts  = New-Object System.Collections.Generic.List[string]
+    $detailLines = New-Object System.Collections.Generic.List[string]
     $secMap = [ordered]@{}; $intvMap = @{}
     $cHigh = 0; $cMed = 0; $cLow = 0; $idx = 0
 
-    foreach ($sm in $spanTagMatches) {
-        $sid = $sm.Groups[1].Value
-        $txt = [System.Net.WebUtility]::HtmlDecode(([regex]::Replace($sm.Groups[2].Value, '<[^>]+>', '') -replace '\s+', ' ')).Trim()
+    foreach ($sid in $mergedSpans.Keys) {
+        $txt = ($mergedSpans[$sid] -join ' ').Trim()
         if ($txt.Length -lt 10) { continue }
         $idx++
-        $lvl = "low"; $secTitle = "未分组"; $intvLbl = ""
+        $lvl = "low"; $secTitle = "未分组"; $intvLbl = "无"; $roleLbl = "未分类"; $fr = 0.0; $apVal = 0.0
         if ($spanMeta.ContainsKey($sid)) {
             $meta = $spanMeta[$sid]
             if ($meta.section_title) { $secTitle = [string]$meta.section_title }
             if ($meta.ai_intervention_label) { $intvLbl = [string]$meta.ai_intervention_label }
-            $fr = if ($null -ne $meta.final_risk) { [double]$meta.final_risk } else { 0.0 }
+            if ($meta.rhetorical_role_label) { $roleLbl = [string]$meta.rhetorical_role_label }
+            if ($null -ne $meta.ai_prob) { $apVal = [double]$meta.ai_prob }
             $cat = if ($meta.category) { [string]$meta.category } else { "" }
-            if ($cat -eq "ai" -or $fr -ge 0.50) { $lvl = "high" }
-            elseif ($cat -eq "mixed" -or $fr -ge 0.30) { $lvl = "medium" }
-            else { $lvl = "low" }
+            if ($null -ne $meta.final_risk) {
+                $fr = [double]$meta.final_risk
+                if ($fr -gt 0.50) { $lvl = "high" }
+                elseif ($fr -gt 0.30) { $lvl = "medium" }
+                else { $lvl = "low" }
+            } else {
+                if ($cat -eq "ai") { $lvl = "high" }
+                elseif ($cat -eq "mixed") { $lvl = "medium" }
+                else { $lvl = "low" }
+            }
         }
         [void]$sb.AppendLine(("P{0:D3} [{1,-10}] len={2,4} | {3}" -f $idx, $lvl, $txt.Length, $txt))
+        if ($lvl -eq "high" -or $lvl -eq "medium") {
+            $snip = if ($txt.Length -gt 55) { $txt.Substring(0, 55) + "..." } else { $txt }
+            $detailLines.Add(("  P{0:D3} [{1,-6}] risk={2,5:F2}% ai_p={3,5:F2}% | intv={4} | role={5} | sec={6} | len={7} | {8}" -f $idx, $lvl, ($fr * 100.0), ($apVal * 100.0), $intvLbl, $roleLbl, $secTitle, $txt.Length, $snip))
+        }
         switch ($lvl) {
             "high" {
                 $cHigh++; $highTexts.Add($txt)
                 if (-not $secMap.Contains($secTitle)) { $secMap[$secTitle] = 0 }
                 $secMap[$secTitle] += $txt.Length
-                if (-not [string]::IsNullOrWhiteSpace($intvLbl)) {
+                if (-not [string]::IsNullOrWhiteSpace($intvLbl) -and $intvLbl -ne "无") {
                     if ($intvMap.ContainsKey($intvLbl)) { $intvMap[$intvLbl]++ } else { $intvMap[$intvLbl] = 1 }
                 }
             }
@@ -379,11 +471,39 @@ elseif ($detectedEngine -eq "vip") {
             default  { $cLow++; $lowTexts.Add($txt) }
         }
     }
+
+    $sumFileLines = New-Object System.Collections.Generic.List[string]
+    $sumFileLines.Add("VIP_RISK_SCORE: $vipScore")
+    $sumFileLines.Add("VIP_AI_DISCLOSURE: $aiDisclosure")
+    foreach ($sl in $summaryLines) { $sumFileLines.Add($sl) }
+    if ($chapterRows.Count -gt 0) {
+        $sumFileLines.Add("`r`n=== VIP OFFICIAL CHAPTER RISK TABLE ===")
+        foreach ($cr in $chapterRows) {
+            $pref = if ($cr.IsChild) { "    - " } else { "  " }
+            $sumFileLines.Add(("{0}{1,-34} | Suspect={2,2} | Normal={3,2} | Risk={4}" -f $pref, $cr.Name, $cr.Suspect, $cr.Normal, $cr.Ratio))
+        }
+    }
+    if ($detailLines.Count -gt 0) {
+        $sumFileLines.Add("`r`n=== VIP HIGH & MEDIUM RISK SPANS DETAIL ===")
+        foreach ($dl in $detailLines) { $sumFileLines.Add($dl) }
+    }
+
     $vipSummaryOut = Join-Path $OutDir "vip_summary.txt"
-    [System.IO.File]::WriteAllText($vipSummaryOut, (("VIP_RISK_SCORE: $vipScore`r`n") + ($summaryLines -join "`r`n")), $utf8NoBom)
+    [System.IO.File]::WriteAllText($vipSummaryOut, ($sumFileLines -join "`r`n") + "`r`n", $utf8NoBom)
     [System.IO.File]::WriteAllText($partsOut, $sb.ToString(), $utf8NoBom)
 
-    Write-Output ("VIP_SPANS: Total={0} | HIGH={1} | MED={2} | LOW={3}" -f $idx, $cHigh, $cMed, $cLow)
+    Write-Output ("VIP_SPANS: Total={0} (MetaTotal={1}) | HIGH={2} | MED={3} | LOW={4}" -f $idx, $spanMeta.Count, $cHigh, $cMed, $cLow)
+    if ($chapterRows.Count -gt 0) {
+        Write-Output "`n=== VIP OFFICIAL CHAPTER RISK TABLE ==="
+        foreach ($cr in $chapterRows) {
+            $pref = if ($cr.IsChild) { "    - " } else { "  " }
+            Write-Output ("{0}{1,-34} | Suspect={2,2} | Normal={3,2} | Risk={4}" -f $pref, $cr.Name, $cr.Suspect, $cr.Normal, $cr.Ratio)
+        }
+    }
+    if ($detailLines.Count -gt 0) {
+        Write-Output "`n=== VIP HIGH & MEDIUM RISK SPANS DETAIL ==="
+        foreach ($dl in $detailLines) { Write-Output $dl }
+    }
     if ($secMap.Count -gt 0) {
         Write-Output "`n=== VIP HIGH RISK DISTRIBUTION BY SECTION ==="
         foreach ($k in $secMap.Keys) { Write-Output ("  {0,-36} : {1,5} chars" -f $k, $secMap[$k]) }
@@ -391,6 +511,26 @@ elseif ($detectedEngine -eq "vip") {
     if ($intvMap.Count -gt 0) {
         Write-Output "`n=== VIP HIGH INTERVENTION TYPES ==="
         $intvMap.GetEnumerator() | Sort-Object Value -Descending | ForEach-Object { Write-Output ("  {0,-20} : {1} spans" -f $_.Key, $_.Value) }
+    }
+    if ($imgMeta.Count -gt 0) {
+        $flaggedImgs = New-Object System.Collections.Generic.List[string]
+        foreach ($iid in $imgMeta.Keys) {
+            $im = $imgMeta[$iid]
+            if ($null -eq $im) { continue }
+            $ilvl = ""
+            if ($im.risk_level) { $ilvl = ([string]$im.risk_level).ToLower() }
+            elseif ($im.level) { $ilvl = ([string]$im.level).ToLower() }
+            elseif ($im.category) { $ilvl = ([string]$im.category).ToLower() }
+            $ifr = if ($null -ne $im.final_risk) { [double]$im.final_risk } else { 0.0 }
+            if ($ilvl -in @("high", "medium", "ai", "mixed") -or $ifr -gt 0.30) {
+                $ilbl = if ($im.label) { [string]$im.label } elseif ($im.caption) { [string]$im.caption } else { "" }
+                $flaggedImgs.Add(("  IMG {0} | level={1} | risk={2,5:F2}% | label={3}" -f $iid, $(if ($ilvl) { $ilvl } else { "flagged" }), ($ifr * 100.0), $ilbl))
+            }
+        }
+        Write-Output ("`nVIP_IMAGES: Total={0} | Flagged={1}" -f $imgMeta.Count, $flaggedImgs.Count)
+        foreach ($fi in $flaggedImgs) { Write-Output $fi }
+    } else {
+        Write-Output "`nVIP_IMAGES: Total=0 | Flagged=0"
     }
     Write-BigramLogOdds -HighTexts $highTexts.ToArray() -LowTexts $lowTexts.ToArray() -TopN $TopBigrams
     Run-CrossRoundDiff -CurrentPartsPath $partsOut -PreviousPartsPath $PrevPartsPath -OutputDir $OutDir

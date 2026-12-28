@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
 """
 Cross-platform (macOS/Linux/Windows) zero-dependency parser for PaperYY,
-VIP (维普 r729), and CNKI (知网) AIGC detection reports (.zip / dir / .html / .txt) — v2.2.0.
+VIP (维普 r729), and CNKI (知网) AIGC detection reports (.zip / dir / .html / .txt) — v2.3.0.
 - Safe ZIP extraction with Zip-Slip path traversal guard
-- Robust JSONDecoder.raw_decode extraction for PaperYY HTML
-- VIP r729 summary + span metadata + intervention distribution
+- Robust JSONDecoder.raw_decode extraction for PaperYY HTML and VIP R729_SPANS/R729_IMAGES
+- Accurate VIP r729 analysis extraction (zero popover legend pollution), data-span-id merge
+  deduplication, strict final_risk > 0.50 / > 0.30 tiering, official chapter table & image check
 - CNKI overall risk score + bigram log-odds support
 - Cross-round diffing with exact prefix + Chinese 4-gram overlap (>= 0.25) fuzzy tracking
 Standard library only.
@@ -140,7 +141,7 @@ def main():
     for _s in (sys.stdout, sys.stderr):
         if hasattr(_s, "reconfigure"):
             _s.reconfigure(encoding="utf-8", errors="replace")
-    ap = argparse.ArgumentParser(description="Parse PaperYY, VIP r729, or CNKI AIGC reports (v2.2.0).")
+    ap = argparse.ArgumentParser(description="Parse PaperYY, VIP r729, or CNKI AIGC reports (v2.3.0).")
     ap.add_argument("--report", required=True, help="Path to .zip, extracted directory, .html, or .txt")
     ap.add_argument("--out-dir", default="", help="Output directory")
     ap.add_argument("--engine", choices=["auto", "paperyy", "vip", "cnki"], default="auto")
@@ -265,67 +266,172 @@ def main():
         vip_score = (m_score.group(1) + "%") if m_score else "Unknown"
         print(f"VIP_RISK_SCORE: {vip_score}")
 
-        plain_vip = re.sub(r"<script[^>]*>[\s\S]*?</script>", "", raw_content)
-        plain_vip = re.sub(r"<style[^>]*>[\s\S]*?</style>", "", plain_vip)
-        plain_vip = html.unescape(re.sub(r"<[^>]+>", "\n", plain_vip))
-        seen_s, summary_lines = set(), []
-        for ln in (x.strip() for x in plain_vip.splitlines()):
-            if ln and ln not in seen_s and re.search(r"(?:系统共形成|风险较高的章节|整体判定为|中度风险|轻度风险|高风险)", ln):
-                seen_s.add(ln)
-                summary_lines.append(ln)
-                if len(summary_lines) >= 8:
-                    break
+        m_disc = re.search(r'aria-label="([^"]*AI\s*使用说明[^"]*)"', raw_content)
+        ai_disclosure = html.unescape(m_disc.group(1)).strip() if m_disc else "N/A"
+        print(f"VIP_AI_DISCLOSURE: {ai_disclosure}")
+
+        summary_lines = []
+        m_ana = re.search(r'<div[^>]*class="[^"]*r729-analysis-text[^"]*"[^>]*>([\s\S]*?)</div>', raw_content)
+        if m_ana:
+            ana_txt = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m_ana.group(1)))).strip()
+            if ana_txt:
+                summary_lines.append(ana_txt)
+        if not summary_lines:
+            cleaned_vip = re.sub(r"<script[^>]*>[\s\S]*?</script>", "", raw_content)
+            cleaned_vip = re.sub(r"<style[^>]*>[\s\S]*?</style>", "", cleaned_vip)
+            cleaned_vip = re.sub(
+                r'<div[^>]*class="[^"]*r729-grade-popover[^"]*"[\s\S]*?</p>\s*</div>\s*</div>',
+                "",
+                cleaned_vip,
+            )
+            cleaned_vip = re.sub(r"</(?:p|div|li|tr|h[1-6])>|<br\s*/?>", "\n", cleaned_vip, flags=re.IGNORECASE)
+            plain_vip = html.unescape(re.sub(r"<[^>]+>", "", cleaned_vip))
+            seen_s = set()
+            for ln in (re.sub(r"\s+", " ", x).strip() for x in plain_vip.splitlines()):
+                if not ln or ln in seen_s:
+                    continue
+                if re.search(r"全文等级按AI风险值区间展示|存在较明显且集中的高风险特征，需重点核验", ln):
+                    continue
+                if re.search(r"(?:系统共形成|风险较高的章节|整体判定为|低风险|中度风险|轻度风险|高风险)", ln):
+                    seen_s.add(ln)
+                    summary_lines.append(ln)
+                    if len(summary_lines) >= 6:
+                        break
         for sl in summary_lines:
             print("  " + sl)
 
-        span_meta = {}
-        m_spans = re.search(r"var\s+R729_SPANS\s*=\s*(\{[\s\S]*?\})\s*;", raw_content)
-        if m_spans:
-            try:
-                span_meta = json.loads(m_spans.group(1))
-                with open(os.path.join(out_dir, "vip_spans.json"), "w", encoding="utf-8") as f:
-                    f.write(m_spans.group(1))
-            except json.JSONDecodeError:
-                pass
+        # Official chapter distribution table (<section id="r729-chapters">)
+        chapter_rows = []
+        m_chap = re.search(r'<section[^>]*id="r729-chapters"[^>]*>([\s\S]*?)</section>', raw_content)
+        if m_chap:
+            m_tbody = re.search(r"<tbody>([\s\S]*?)</tbody>", m_chap.group(1))
+            tbody_html = m_tbody.group(1) if m_tbody else m_chap.group(1)
+            for tr_m in re.finditer(r"<tr([^>]*)>([\s\S]*?)</tr>", tbody_html):
+                tr_attrs, tr_body = tr_m.group(1), tr_m.group(2)
+                is_child = "data-r729-child=" in tr_attrs
+                m_ct = re.search(r"data-r729-chapter-title[^>]*>([\s\S]*?)</span>", tr_body)
+                nums = re.findall(r'<td[^>]*class="[^"]*r729-chapter-num[^"]*"[^>]*>\s*(\d+)\s*</td>', tr_body)
+                m_rt = re.search(r'class="[^"]*r729-risk-line[^"]*"[\s\S]*?<b>([\d.]+%)</b>', tr_body)
+                if m_ct and len(nums) >= 2 and m_rt:
+                    c_name = html.unescape(re.sub(r"<[^>]+>", "", m_ct.group(1))).strip()
+                    chapter_rows.append((is_child, c_name, int(nums[0]), int(nums[1]), m_rt.group(1)))
 
-        out_lines, high_texts, low_texts = [], [], []
+        def decode_js_obj(var_name):
+            mv = re.search(rf"var\s+{var_name}\s*=\s*", raw_content)
+            if not mv:
+                return {}, None
+            brace_idx = raw_content.find("{", mv.end())
+            if brace_idx < 0:
+                return {}, None
+            try:
+                obj_val, end_pos = json.JSONDecoder().raw_decode(raw_content, brace_idx)
+                return (obj_val if isinstance(obj_val, dict) else {}), raw_content[brace_idx:end_pos]
+            except json.JSONDecodeError:
+                return {}, None
+
+        span_meta, spans_raw = decode_js_obj("R729_SPANS")
+        if spans_raw:
+            with open(os.path.join(out_dir, "vip_spans.json"), "w", encoding="utf-8") as f:
+                f.write(spans_raw)
+
+        img_meta, imgs_raw = decode_js_obj("R729_IMAGES")
+        if img_meta and imgs_raw:
+            with open(os.path.join(out_dir, "vip_images.json"), "w", encoding="utf-8") as f:
+                f.write(imgs_raw)
+
+        # Aggregate consecutive/split <span data-span-id="..."> nodes belonging to the same VIP span
+        merged_spans = collections.OrderedDict()
+        for m in re.finditer(r'<span[^>]*data-span-id="([a-f0-9]+)"[^>]*>([\s\S]*?)</span>', raw_content):
+            sid = m.group(1)
+            piece = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(2)))).strip()
+            if not piece:
+                continue
+            merged_spans.setdefault(sid, []).append(piece)
+
+        out_lines, high_texts, low_texts, detail_lines = [], [], [], []
         sec_map = collections.OrderedDict()
         intv_map = collections.Counter()
         counts = collections.Counter()
         idx = 0
-        for m in re.finditer(r'<span[^>]*data-span-id="([a-f0-9]+)"[^>]*>([\s\S]*?)</span>', raw_content):
-            sid = m.group(1)
-            txt = html.unescape(re.sub(r"\s+", " ", re.sub(r"<[^>]+>", "", m.group(2)))).strip()
+        for sid, pieces in merged_spans.items():
+            txt = " ".join(pieces).strip()
             if len(txt) < 10:
                 continue
             idx += 1
-            meta = span_meta.get(sid, {})
-            fr = float(meta.get("final_risk", 0.0) or 0.0)
+            meta = span_meta.get(sid, {}) if isinstance(span_meta, dict) else {}
+            raw_fr = meta.get("final_risk", None)
             cat = str(meta.get("category", "") or "")
-            if cat == "ai" or fr >= 0.50:
-                lvl = "high"
-            elif cat == "mixed" or fr >= 0.30:
-                lvl = "medium"
+            if raw_fr is not None:
+                fr = float(raw_fr)
+                if fr > 0.50:
+                    lvl = "high"
+                elif fr > 0.30:
+                    lvl = "medium"
+                else:
+                    lvl = "low"
             else:
-                lvl = "low"
+                fr = 0.0
+                if cat == "ai":
+                    lvl = "high"
+                elif cat == "mixed":
+                    lvl = "medium"
+                else:
+                    lvl = "low"
             out_lines.append(f"P{idx:03d} [{lvl:<10}] len={len(txt):4d} | {txt}")
             counts[lvl] += 1
+            sec = str(meta.get("section_title", "未分组") or "未分组")
+            intv = str(meta.get("ai_intervention_label", "") or "无")
+            role = str(meta.get("rhetorical_role_label", "") or "未分类")
+            ap_val = float(meta.get("ai_prob", 0.0) or 0.0)
+            if lvl in ("high", "medium"):
+                snip = (txt[:55] + "...") if len(txt) > 55 else txt
+                detail_lines.append(
+                    f"  P{idx:03d} [{lvl:<6}] risk={fr*100:5.2f}% ai_p={ap_val*100:5.2f}% | "
+                    f"intv={intv} | role={role} | sec={sec} | len={len(txt)} | {snip}"
+                )
             if lvl == "high":
                 high_texts.append(txt)
-                sec = str(meta.get("section_title", "未分组") or "未分组")
                 sec_map[sec] = sec_map.get(sec, 0) + len(txt)
-                intv = str(meta.get("ai_intervention_label", "") or "")
-                if intv:
+                if intv and intv != "无":
                     intv_map[intv] += 1
             elif lvl == "low":
                 low_texts.append(txt)
 
+        summary_file_lines = [
+            f"VIP_RISK_SCORE: {vip_score}",
+            f"VIP_AI_DISCLOSURE: {ai_disclosure}",
+        ] + summary_lines
+        if chapter_rows:
+            summary_file_lines.append("\n=== VIP OFFICIAL CHAPTER RISK TABLE ===")
+            for is_child, c_name, sus_n, hum_n, ratio_s in chapter_rows:
+                prefix = "    - " if is_child else "  "
+                summary_file_lines.append(
+                    f"{prefix}{c_name:<34} | Suspect={sus_n:2d} | Normal={hum_n:2d} | Risk={ratio_s}"
+                )
+        if detail_lines:
+            summary_file_lines.append("\n=== VIP HIGH & MEDIUM RISK SPANS DETAIL ===")
+            summary_file_lines.extend(detail_lines)
+
         vip_summary_out = os.path.join(out_dir, "vip_summary.txt")
         with open(vip_summary_out, "w", encoding="utf-8") as f:
-            f.write("\n".join([f"VIP_RISK_SCORE: {vip_score}"] + summary_lines) + "\n")
+            f.write("\n".join(summary_file_lines) + "\n")
         with open(parts_out, "w", encoding="utf-8") as f:
             f.write("\n".join(out_lines) + "\n")
-        print(f"VIP_SPANS: Total={idx} | HIGH={counts['high']} | MED={counts['medium']} | LOW={counts['low']}")
+
+        meta_tot = len(span_meta) if isinstance(span_meta, dict) else 0
+        print(
+            f"VIP_SPANS: Total={idx} (MetaTotal={meta_tot}) | "
+            f"HIGH={counts['high']} | MED={counts['medium']} | LOW={counts['low']}"
+        )
+        if chapter_rows:
+            print("\n=== VIP OFFICIAL CHAPTER RISK TABLE ===")
+            for is_child, c_name, sus_n, hum_n, ratio_s in chapter_rows:
+                prefix = "    - " if is_child else "  "
+                print(f"{prefix}{c_name:<34} | Suspect={sus_n:2d} | Normal={hum_n:2d} | Risk={ratio_s}")
+        if detail_lines:
+            print("\n=== VIP HIGH & MEDIUM RISK SPANS DETAIL ===")
+            for dl in detail_lines:
+                print(dl)
         if sec_map:
             print("\n=== VIP HIGH RISK DISTRIBUTION BY SECTION ===")
             for k, v in sec_map.items():
@@ -334,6 +440,23 @@ def main():
             print("\n=== VIP HIGH INTERVENTION TYPES ===")
             for k, v in intv_map.most_common():
                 print(f"  {k:<20} : {v} spans")
+        if isinstance(img_meta, dict) and img_meta:
+            flagged_imgs = []
+            for iid, im in img_meta.items():
+                if not isinstance(im, dict):
+                    continue
+                ilvl = str(im.get("risk_level") or im.get("level") or im.get("category") or "").lower()
+                ifr = float(im.get("final_risk", 0.0) or 0.0)
+                if ilvl in ("high", "medium", "ai", "mixed") or ifr > 0.30:
+                    flagged_imgs.append(
+                        f"  IMG {iid} | level={ilvl or 'flagged'} | risk={ifr*100:5.2f}% | "
+                        f"label={im.get('label') or im.get('caption') or ''}"
+                    )
+            print(f"\nVIP_IMAGES: Total={len(img_meta)} | Flagged={len(flagged_imgs)}")
+            for fi in flagged_imgs:
+                print(fi)
+        else:
+            print("\nVIP_IMAGES: Total=0 | Flagged=0")
         write_bigram_log_odds(high_texts, low_texts, args.top_bigrams)
         run_cross_round_diff(parts_out, args.prev_parts, out_dir)
         print(f"\nOUTPUT_FILES: parts={parts_out} | summary={vip_summary_out}")
